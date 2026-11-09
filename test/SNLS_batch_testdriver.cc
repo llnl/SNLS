@@ -5,8 +5,6 @@
 
 #include <gtest/gtest.h>
 
-using namespace std;
-
 #include "SNLS_config.h"
 
 #if defined(SNLS_RAJA_PORT_SUITE)
@@ -260,10 +258,16 @@ TEST(snls, broyden_heterogeneous_convergence_unchanged)
    // spanning from near the "easy" x=0 guess to the harder, standard x=-1
    // guess and beyond reliably produces a genuine spread of convergence
    // speeds within one batch.
-   std::vector<double> x0(nBatch * nDim);
-   for (int i = 0; i < nBatch; ++i) {
-      const double scale = -1.5 * (static_cast<double>(i) / (nBatch - 1));
-      for (int j = 0; j < nDim; ++j) { x0[i*nDim + j] = scale; }
+   // Managed arrays, not std::vector: setX()/getX() run on the default
+   // backend, which is the GPU in a GPU build.
+   auto mm = snls::memoryManager::getInstance();
+   auto x0 = mm.allocManagedArray<double>(nBatch * nDim);
+   {
+      double* x0H = x0.data(chai::ExecutionSpace::CPU);
+      for (int i = 0; i < nBatch; ++i) {
+         const double scale = -1.5 * (static_cast<double>(i) / (nBatch - 1));
+         for (int j = 0; j < nDim; ++j) { x0H[i*nDim + j] = scale; }
+      }
    }
 
    // Empirically, this gradient's per-point iteration counts span roughly
@@ -274,22 +278,24 @@ TEST(snls, broyden_heterogeneous_convergence_unchanged)
    Broyden broydenShort( 0.9999 );
    snls::batch::SNLSTrDlDenseG_Batch<Broyden> solverShort(broydenShort, nBatch, nBatch);
    solverShort.setupSolver(16, NL_TOLER, deltaControlBroyden, 0);
-   solverShort.setX(x0.data());
+   solverShort.setX(x0);
    solverShort.solve();
 
    Broyden broydenLong( 0.9999 );
    snls::batch::SNLSTrDlDenseG_Batch<Broyden> solverLong(broydenLong, nBatch, nBatch);
    solverLong.setupSolver(NL_MAXITER, NL_TOLER, deltaControlBroyden, 0);
-   solverLong.setX(x0.data());
+   solverLong.setX(x0);
    solverLong.solve();
 
    snls::SNLSStatus_t* statusShort = solverShort.getStatusHost();
    snls::SNLSStatus_t* statusLong  = solverLong.getStatusHost();
 
-   std::vector<double> xShort(nDim * nBatch);
-   std::vector<double> xLong(nDim * nBatch);
-   solverShort.getX(xShort.data());
-   solverLong.getX(xLong.data());
+   auto xShortM = mm.allocManagedArray<double>(nDim * nBatch);
+   auto xLongM  = mm.allocManagedArray<double>(nDim * nBatch);
+   solverShort.getX(xShortM);
+   solverLong.getX(xLongM);
+   const double* xShort = xShortM.data(chai::ExecutionSpace::CPU);
+   const double* xLong  = xLongM.data(chai::ExecutionSpace::CPU);
 
    int numFinishedEarly = 0;
    for (int i = 0; i < nBatch; ++i) {
@@ -308,6 +314,9 @@ TEST(snls, broyden_heterogeneous_convergence_unchanged)
    // some didn't -- otherwise it isn't exercising the masking path at all.
    EXPECT_GT(numFinishedEarly, 0) << "expected at least one point to finish within the short budget";
    EXPECT_LT(numFinishedEarly, nBatch) << "expected at least one point to still be unconverged after the short budget";
+   x0.free();
+   xShortM.free();
+   xLongM.free();
 }
 
 /**

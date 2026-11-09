@@ -150,7 +150,7 @@ class SNLSTrDlDenseG
        */
       __snls_hdev__ SNLSStatus_t solve() {
          snls::TeamActivityConsensus<1> soloConsensus;
-         return solveImpl(0, 1, 0, soloConsensus, nullptr, nullptr);
+         return solveImpl<false>(0, 1, 0, soloConsensus, nullptr, nullptr);
       }
 
       /**
@@ -222,7 +222,7 @@ class SNLSTrDlDenseG
                                             Consensus& consensus,
                                             double* extScratch = nullptr,
                                             int* extPiv = nullptr) {
-         return solveImpl(tid, nthreads, teamBase, consensus, extScratch, extPiv);
+         return solveImpl<true>(tid, nthreads, teamBase, consensus, extScratch, extPiv);
       }
 #else
       // solve returns status
@@ -454,19 +454,33 @@ class SNLSTrDlDenseG
        *
        * @return the solver's exit status.
        */
-      template <typename Consensus>
+      template <bool Coop, typename Consensus>
       __snls_hdev__ SNLSStatus_t solveImpl(int tid, int nthreads, int teamBase,
                                             Consensus& consensus,
                                             double* extScratch, int* extPiv) {
 
-         // Team-shared scratch for the Jacobian/residual/pivot state the
-         // cooperative LU solve needs every thread in the team to see --
-         // see solveTeam()'s doc comment for the extScratch/extPiv
-         // precondition when they are null.
-         RAJA_TEAM_SHARED double localScratch[_nXnDim + _nDim];
-         RAJA_TEAM_SHARED int    localPiv[_nDim + 1];
-         double* scratch  = extScratch ? extScratch : localScratch;
-         int*    piv      = extPiv     ? extPiv     : localPiv;
+         // Scratch for the Jacobian/residual/pivot state. solve() (Coop ==
+         // false) is called by one independent thread per point, including
+         // from a plain snls::forall on the GPU, so its scratch must be
+         // thread-private (stack) and it must never reach a teamSync():
+         // __shared__ storage there would be shared by every point in the
+         // block, and __syncthreads() would sit inside per-thread
+         // divergent control flow. Only solveTeam() (Coop == true) uses
+         // block-shared scratch and barriers.
+         double  soloScratch[_nXnDim + _nDim];
+         int     soloPiv[_nDim + 1];
+         double* scratch  = soloScratch;
+         int*    piv      = soloPiv;
+         if constexpr (Coop) {
+#if defined(__snls_device_only__)
+            RAJA_TEAM_SHARED double sharedScratch[_nXnDim + _nDim];
+            RAJA_TEAM_SHARED int    sharedPiv[_nDim + 1];
+            scratch = sharedScratch;
+            piv     = sharedPiv;
+#endif
+            if (extScratch) { scratch = extScratch; }
+            if (extPiv)     { piv     = extPiv; }
+         }
          double* Jacobian = scratch;
          double* residual = scratch + _nXnDim;
          (void)teamBase; // only meaningful to the self-managed (null) scratch case's precondition, not to any indexing done here
@@ -495,13 +509,17 @@ class SNLSTrDlDenseG
 #endif
             }
          }
-         RAJA::LaunchContext{}.teamSync(); // publish _status/_res/residual/Jacobian
+         if constexpr (Coop) { RAJA::LaunchContext{}.teamSync(); } // publish _status/_res/residual/Jacobian
 
-         if ( _status == initEvalFailure ) {
-            // Uniform across every thread in the team (every thread just
-            // read the same, just-published _status) -- safe to return
-            // here, before any teamSync()-containing loop work has begun.
-            return _status ;
+         // A solo solve can stop here. A team must not: other teams packed
+         // into the same block still call consensus.report() (two
+         // teamSync()s) every pass. initEvalFailure != unConverged, so this
+         // team just reports itself inactive and the loop below ends when
+         // the whole block is done.
+         if constexpr (!Coop) {
+            if ( _status == initEvalFailure ) {
+               return _status ;
+            }
          }
 
          // tid==0-only state from here down: read and written by tid==0
@@ -523,8 +541,13 @@ class SNLSTrDlDenseG
             // possible with a poorly-conditioned CRJ/starting guess) would
             // spin here forever instead of giving up as it does today.
             const bool active = ( _status == SNLSStatus_t::unConverged ) && ( _nIters < _maxIter );
-            consensus.report(tid, teamBase, active);
-            if ( !consensus.anyActive() ) { break; }
+            if constexpr (Coop) {
+               consensus.report(tid, teamBase, active);
+               if ( !consensus.anyActive() ) { break; }
+            } else {
+               (void)consensus;
+               if ( !active ) { break; }
+            }
 
             if ( active ) {
                if (tid == 0) { _nIters += 1; }
@@ -539,7 +562,7 @@ class SNLSTrDlDenseG
                      Jg_2 = snls::linalg::dotProd<_nDim>(ntemp, ntemp);
                   }
                }
-               RAJA::LaunchContext{}.teamSync(); // before the cooperative call, all threads unconditionally
+               if constexpr (Coop) { RAJA::LaunchContext{}.teamSync(); } // before the cooperative call, all threads unconditionally
 
                // computeNewtonStep runs unconditionally either way (calling
                // it a data-dependent number of times per thread, e.g.
@@ -560,8 +583,8 @@ class SNLSTrDlDenseG
                double newtonScratch[_nDim];
                double* newtonDest = _reject_prev ? newtonScratch : nrStep;
 
-               const bool sol_stat = this->computeNewtonStep(tid, nthreads, piv, Jacobian, residual, newtonDest);
-               RAJA::LaunchContext{}.teamSync(); // after
+               const bool sol_stat = this->template computeNewtonStep<Coop>(tid, nthreads, piv, Jacobian, residual, newtonDest);
+               if constexpr (Coop) { RAJA::LaunchContext{}.teamSync(); } // after
 
                if (tid == 0) {
                   if (!sol_stat) {
@@ -595,7 +618,7 @@ class SNLSTrDlDenseG
                   }
                }
             }
-            RAJA::LaunchContext{}.teamSync(); // so every thread's next-pass reads of _status/_reject_prev are consistent
+            if constexpr (Coop) { RAJA::LaunchContext{}.teamSync(); } // so every thread's next-pass reads of _status/_reject_prev are consistent
          } // consensus loop
 
          return _status ;
@@ -619,13 +642,16 @@ class SNLSTrDlDenseG
        *
        * @return true on success, false if the LU solve failed.
        */
+      template <bool Coop>
       __snls_hdev__ inline bool  computeNewtonStep (int tid, int nthreads,
                                                     int* const          piv,
                                                     double* const       J,
                                                     const double* const r,
                                                     double* const       newton  ) {
 
-         _nJFact++ ;
+         // Every thread of a team runs this function on the same, shared
+         // solver object, so only one of them may bump the counter.
+         if (tid == 0) { _nJFact++ ; }
 
 #if HAVE_LAPACK && SNLS_USE_LAPACK && defined(__snls_host_only__)
          // UNTOUCHED -- host-only, never reached with nthreads>1 in
@@ -661,7 +687,16 @@ class SNLSTrDlDenseG
             const int n = _nDim;
             constexpr double tol = 1e-50; // matches the plain overload's default
 
-            int   err = SNLS_LUP_Solve<n>(J, piv, newton, r, tid, nthreads, tol);
+            // The solo path uses the original serial LU: the cooperative
+            // overloads contain teamSync()s, which a per-thread solve()
+            // inside a plain GPU forall must never reach.
+            int err;
+            if constexpr (Coop) {
+               err = SNLS_LUP_Solve<n>(J, piv, newton, r, tid, nthreads, tol);
+            } else {
+               (void)piv; (void)nthreads;
+               err = SNLS_LUP_Solve<n>(J, newton, r, tol);
+            }
             if (err<0) {
                SNLS_WARN(__func__," fail return from LUP_Solve()");
                return false;

@@ -1,8 +1,6 @@
 #include <iostream>
 #include <cstdlib>
 
-using namespace std;
-
 #include "SNLS_config.h"
 
 #if defined(SNLS_RAJA_PORT_SUITE)

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <math.h>
 
+#include "SNLS_config.h" // for SNLS_RAJA_PORT_SUITE / SNLS_RAJA_ONLY, which gate the cooperative overloads
 #include "SNLS_gpu_portability.h"
 #include "SNLS_port.h"
 
@@ -541,7 +542,12 @@ int SNLS_LUP_Solve
 )
 {
    int err = SNLS_LUP_Decompose<n>(a, piv, tol, tid, nthreads);
-   if (!err) { err = SNLS_LUP_Solve<n>(a, piv, x, b, tid, nthreads); }
+   // The substitution contains a teamSync(), so it must run whether or not
+   // this team's matrix was singular: another team packed into the same
+   // block may have a nonsingular matrix and will reach that barrier. The
+   // result for a singular matrix is garbage, but err tells the caller to
+   // ignore it.
+   SNLS_LUP_Solve<n>(a, piv, x, b, tid, nthreads);
    return err;
 }
 

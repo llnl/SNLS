@@ -263,7 +263,10 @@ namespace snls {
                       const int end,
                       BODY &&body)
    {
-      return forall(st, end, Device::GetInstance().GetDefaultRAJAResource(), std::forward<BODY>(body));
+      // Pass NUMBLOCKS/ASYNC through explicitly: without them this call
+      // resolved to the resource overload's defaults (SNLS_GPU_BLOCKS, sync),
+      // silently ignoring the caller's block size.
+      return forall<NUMBLOCKS, ASYNC>(st, end, Device::GetInstance().GetDefaultRAJAResource(), std::forward<BODY>(body));
    }
 
    /// This method allows one to pass in an execution strategy so which the forall will swap over to
@@ -280,7 +283,7 @@ namespace snls {
    {
       auto prev_strat = Device::GetInstance().GetBackend();
       Device::GetInstance().SetBackend(strat);
-      forall(st, end, std::forward<BODY>(body));
+      forall<NUMBLOCKS>(st, end, std::forward<BODY>(body));
       Device::GetInstance().SetBackend(prev_strat);
    }
 
@@ -452,6 +455,44 @@ namespace snls {
    };
 
    /**
+    * @brief Non-templated handle to block-wide team-activity storage; this
+    * is the type snls::forall_team hands its body.
+    *
+    * nvcc does not allow generic (`auto`-parameter) extended
+    * `__host__ __device__` lambdas, so the body cannot take a
+    * TeamActivityConsensus<N> whose N differs between the main dispatch,
+    * the remainder dispatch and the CPU/OpenMP fallback. This handle has
+    * one type for all of them: it points at `nteams + 1` flags that the
+    * dispatch declares (`RAJA_TEAM_SHARED` on the GPU, a plain local on the
+    * host). Entries [0, nteams) hold each team's "still active" flag, and
+    * entry nteams holds the block-wide OR. Same contract as
+    * TeamActivityConsensus: every thread of every team in the block calls
+    * report() once per outer iteration.
+    */
+   struct TeamConsensus {
+      bool* m_flags;
+      int   m_nteams;
+
+      __snls_hdev__ void report(int tid, int teamBase, bool myActive)
+      {
+         if (tid == 0) {
+            m_flags[teamBase] = myActive;
+         }
+         RAJA::LaunchContext{}.teamSync();
+         if (tid == 0 && teamBase == 0) {
+            bool any = false;
+            for (int t = 0; t < m_nteams; ++t) {
+               any = any || m_flags[t];
+            }
+            m_flags[m_nteams] = any;
+         }
+         RAJA::LaunchContext{}.teamSync();
+      }
+
+      __snls_hdev__ bool anyActive() const { return m_flags[m_nteams]; }
+   };
+
+   /**
     * @brief Like snls::forall, but hands the body a team of NTEAM
     * cooperating threads per iteration index instead of one independent
     * thread per index.
@@ -459,10 +500,11 @@ namespace snls {
     * body signature:
     * ```
     * [=] __snls_hdev__ (int i, int tid, int nthreads, int teamBase,
-    *                     auto& consensus) { ... }
+    *                     snls::TeamConsensus& consensus) { ... }
     * ```
-    * (`consensus`'s concrete type varies by dispatch -- see below -- so a
-    * body that touches it must accept it generically, e.g. via `auto&`.)
+    * (nvcc rejects generic `auto&` parameters on extended host/device
+    * lambdas, so every dispatch hands the body the same TeamConsensus
+    * type, sized at run time to the teams in that dispatch.)
     *
     * **Body parameters**:
     * - `i` -- which iteration index (point) this thread is contributing
@@ -575,7 +617,8 @@ namespace snls {
                      // but RAJA_TEAM_SHARED makes them all refer to the
                      // same storage. Sized to itemsPerBlock -- exactly the
                      // number of teams co-resident in this dispatch.
-                     RAJA_TEAM_SHARED TeamActivityConsensus<itemsPerBlock> consensus;
+                     RAJA_TEAM_SHARED bool flags[itemsPerBlock + 1];
+                     TeamConsensus consensus{flags, itemsPerBlock};
                      body(i, tid, NTEAM, teamBase, consensus);
                   });
             }
@@ -586,7 +629,8 @@ namespace snls {
                      const int tid = gidx % NTEAM;
                      // Exactly one team per block in the remainder
                      // dispatch (§3.7) -- trivial by construction.
-                     RAJA_TEAM_SHARED TeamActivityConsensus<1> consensus;
+                     RAJA_TEAM_SHARED bool flags[2];
+                     TeamConsensus consensus{flags, 1};
                      body(i, tid, NTEAM, 0, consensus);
                   });
             }
@@ -598,7 +642,8 @@ namespace snls {
          default: {
             // No packing, no barrier hazard -- a "team of one" per index.
             snls::forall<NUMBLOCKS>(st, end, [=] __snls_hdev__ (int i) {
-               RAJA_TEAM_SHARED TeamActivityConsensus<1> consensus;
+               bool flags[2];
+               TeamConsensus consensus{flags, 1};
                body(i, 0, 1, 0, consensus);
             });
             break;

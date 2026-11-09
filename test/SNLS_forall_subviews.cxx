@@ -147,8 +147,9 @@ int main() {
 
         const snls::SubView mview_sv(i, mview);
 
-        std::ignore = v2ds.get_data();
-        std::ignore = mview_sv.get_data();
+        // std::ignore is not usable in device code
+        (void) v2ds.get_data();
+        (void) mview_sv.get_data();
 #ifdef __snls_host_only__
         // Our values are offset so check and make sure they're the same value
         output &= (v2ds(1) == v2ds2(0));

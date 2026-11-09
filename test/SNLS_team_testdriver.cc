@@ -7,8 +7,6 @@
 
 #include <gtest/gtest.h>
 
-using namespace std;
-
 #include "SNLS_config.h"
 
 #if defined(SNLS_RAJA_PORT_SUITE) || defined(SNLS_RAJA_ONLY)
@@ -201,6 +199,41 @@ TEST(TeamActivityConsensus, MultiTeamReductionFormula)
  * the whole "block" -- trivially one team on CPU -- is done) produces the
  * correct per-point iteration count.
  */
+namespace team_test {
+/// Sets the snls::Device backend for one scope and restores it afterwards.
+/// The "CPU fallback" tests pass host std::vector memory to forall_team, so
+/// they must run on the CPU backend even in a GPU build, where the default
+/// backend is the GPU.
+struct BackendGuard {
+   snls::ExecutionStrategy prev;
+   explicit BackendGuard(snls::ExecutionStrategy es)
+      : prev(snls::Device::GetInstance().GetBackend())
+   { snls::Device::GetInstance().SetBackend(es); }
+   ~BackendGuard() { snls::Device::GetInstance().SetBackend(prev); }
+};
+} // namespace team_test
+
+namespace team_test {
+// nvcc does not allow an extended __host__ __device__ lambda inside a gtest
+// TestBody (a private member function), so the forall_team calls live in
+// free functions.
+void consensusLoop(int npts, const int* target, int* done)
+{
+   snls::forall_team<64, 4>(0, npts,
+      [=] __snls_hdev__ (int i, int tid, int UNUSED(nthreads), int teamBase, snls::TeamConsensus& consensus) {
+         bool myActive = true;
+         while (true) {
+            consensus.report(tid, teamBase, myActive);
+            if (!consensus.anyActive()) { break; }
+            if (myActive) {
+               done[i] += 1;
+               if (done[i] >= target[i]) { myActive = false; }
+            }
+         }
+      });
+}
+} // namespace team_test
+
 TEST(ForallTeam, ConsensusDrivenLoopThroughCPUFallback)
 {
    const int npts = 25;
@@ -212,18 +245,8 @@ TEST(ForallTeam, ConsensusDrivenLoopThroughCPUFallback)
    int* target = targetIters.data();
    int* done   = itersDone.data();
 
-   snls::forall_team<64, 4>(0, npts,
-      [=] __snls_hdev__ (int i, int tid, int UNUSED(nthreads), int teamBase, auto& consensus) {
-         bool myActive = true;
-         while (true) {
-            consensus.report(tid, teamBase, myActive);
-            if (!consensus.anyActive()) { break; }
-            if (myActive) {
-               done[i] += 1;
-               if (done[i] >= target[i]) { myActive = false; }
-            }
-         }
-      });
+   team_test::BackendGuard cpu(snls::ExecutionStrategy::CPU);
+   team_test::consensusLoop(npts, target, done);
 
    for (int i = 0; i < npts; ++i) {
       EXPECT_EQ(itersDone[i], targetIters[i]) << "mismatch at point " << i;
@@ -557,6 +580,29 @@ TEST(LupSolveCooperative, SolveXSimulatedMultiThreadDistribution)
  * teamSync() divergence (the CPU fallback never has more than one team
  * sharing a call), which needs GPU hardware -- see §5/§7.
  */
+namespace team_test {
+template <int nDimSys>
+void heterogeneousSolveN(double lambda, int npts, const double* x0ptr, int* itersPtr, int* convPtr)
+{
+   snls::forall_team<64, 4>(0, npts,
+      [=] __snls_hdev__ (int i, int tid, int nthreads, int teamBase, snls::TeamConsensus& consensus) {
+         auto crj = broyden_lambda(lambda, nDimSys);
+         snls::SNLSTrDlDenseG<decltype(crj), nDimSys> solver(crj);
+         snls::TrDeltaControl deltaControl;
+         deltaControl._deltaInit = 1.0;
+         solver.setupSolver(NL_MAXITER, NL_TOLER, &deltaControl, 0);
+         for (int k = 0; k < nDimSys; ++k) { solver._x[k] = x0ptr[i*nDimSys + k]; }
+         snls::SNLSStatus_t status = solver.solveTeam(tid, nthreads, teamBase, consensus);
+         convPtr[i]  = snls::isConverged(status);
+         itersPtr[i] = solver.getNFEvals();
+      });
+}
+void heterogeneousSolve(double lambda, int npts, const double* x0ptr, int* itersPtr, int* convPtr)
+{
+   heterogeneousSolveN<4>(lambda, npts, x0ptr, itersPtr, convPtr);
+}
+} // namespace team_test
+
 TEST(SolveTeamNonBatch, HeterogeneousIterationCountThroughForallTeam)
 {
    constexpr double lambda = 0.9999;
@@ -581,18 +627,8 @@ TEST(SolveTeamNonBatch, HeterogeneousIterationCountThroughForallTeam)
    int* itersPtr = itersUsed.data();
    int* convPtr = converged.data();
 
-   snls::forall_team<64, 4>(0, npts,
-      [=] __snls_hdev__ (int i, int tid, int nthreads, int teamBase, auto& consensus) {
-         auto crj = broyden_lambda(lambda, nDimSys);
-         snls::SNLSTrDlDenseG<decltype(crj), nDimSys> solver(crj);
-         snls::TrDeltaControl deltaControl;
-         deltaControl._deltaInit = 1.0;
-         solver.setupSolver(NL_MAXITER, NL_TOLER, &deltaControl, 0);
-         for (int k = 0; k < nDimSys; ++k) { solver._x[k] = x0ptr[i*nDimSys + k]; }
-         snls::SNLSStatus_t status = solver.solveTeam(tid, nthreads, teamBase, consensus);
-         convPtr[i]  = snls::isConverged(status);
-         itersPtr[i] = solver.getNFEvals();
-      });
+   team_test::BackendGuard cpu(snls::ExecutionStrategy::CPU);
+   team_test::heterogeneousSolve(lambda, npts, x0ptr, itersPtr, convPtr);
 
    int minIters = itersUsed[0];
    int maxIters = itersUsed[0];
@@ -670,5 +706,276 @@ TEST(SolveTeamNonBatch, DifferentSizedSequenceSelfManagedVsSharedScratch)
    for (int k = 0; k < nDimA; ++k) { EXPECT_EQ(xASelf[k], xAShared[k]) << "A k=" << k; }
    for (int k = 0; k < nDimB; ++k) { EXPECT_EQ(xBSelf[k], xBShared[k]) << "B k=" << k; }
 }
+
+
+#if defined(__snls_gpu_active__)
+// ---------------------------------------------------------------------------
+// GPU tests. On the host RAJA_TEAM_SHARED and teamSync() do nothing, so only
+// these exercise the real packed dispatch: several teams per block sharing
+// __shared__ storage and __syncthreads(), with teams that need different
+// numbers of Newton iterations.
+// ---------------------------------------------------------------------------
+#include <new>
+#if defined(RAJA_ENABLE_CUDA)
+#include <cuda_runtime.h>
+#define SNLS_TEST_MALLOC_MANAGED cudaMallocManaged
+#define SNLS_TEST_FREE cudaFree
+#else
+#include <hip/hip_runtime.h>
+#define SNLS_TEST_MALLOC_MANAGED hipMallocManaged
+#define SNLS_TEST_FREE hipFree
+#endif
+
+namespace team_test {
+
+template <typename T>
+T* managed(int n)
+{
+   T* p = nullptr;
+   SNLS_TEST_MALLOC_MANAGED(reinterpret_cast<void**>(&p), sizeof(T) * n);
+   return p;
+}
+
+/// The Broyden test problem of SNLS_testmodels.h as a device-callable CRJ
+/// (the test-model lambdas there are host only).
+template <int N>
+struct BroydenDev {
+   static constexpr int nDimSys = N;
+   double lambda;
+   __snls_hdev__ bool computeRJ(double* const r, double* const J, const double* const x)
+   {
+      if (J != nullptr) {
+         for (int ij = 0; ij < N * N; ++ij) { J[ij] = 0.0; }
+      }
+      r[0] = (3 - 2 * x[0]) * x[0] - 2 * x[1] + 1;
+      for (int i = 1; i < N - 1; i++) {
+         r[i] = (3 - 2 * x[i]) * x[i] - x[i - 1] - 2 * x[i + 1] + 1;
+      }
+      const double fn = (3 - 2 * x[N - 1]) * x[N - 1] - x[N - 2] + 1;
+      r[N - 1] = (1 - lambda) * fn + lambda * (fn * fn);
+      if (J != nullptr) {
+         J[SNLS_NN_INDX(0, 0, N)] = 3 - 4 * x[0];
+         J[SNLS_NN_INDX(0, 1, N)] = -2;
+         for (int i = 1; i < N - 1; i++) {
+            J[SNLS_NN_INDX(i, i - 1, N)] = -1;
+            J[SNLS_NN_INDX(i, i, N)]     = 3 - 4 * x[i];
+            J[SNLS_NN_INDX(i, i + 1, N)] = -2;
+         }
+         J[SNLS_NN_INDX(N - 1, N - 1, N)] = (1 - lambda) * (3 - 4 * x[N - 1]) + lambda * (2 * fn * (3 - 4 * x[N - 1]));
+         J[SNLS_NN_INDX(N - 1, N - 2, N)] = (1 - lambda) * (-1) + lambda * (-2 * fn);
+      }
+      return true;
+   }
+};
+
+/// Starting guesses spread from the easy x=0 to beyond the standard x=-1,
+/// so neighbouring points (and so teams sharing a block) need different
+/// iteration counts. A few points get a hopeless guess and maxIter is kept
+/// small enough that some points hit it, so unConverged/failed exits mix
+/// with converged ones inside one block.
+__snls_hdev__ inline double startGuess(int i, int npts)
+{
+   const double scale = -2.0 * (static_cast<double>((i * 37) % npts) / (npts - 1));
+   return (i % 11 == 5) ? 25.0 : scale;
+}
+
+constexpr int kMaxIter = 40;
+
+/// Reference: plain solve() on the host, one point at a time.
+template <int N>
+void hostReference(int npts, double lambda, int* status, int* fevals, double* x)
+{
+   for (int i = 0; i < npts; ++i) {
+      BroydenDev<N> crj{lambda};
+      snls::SNLSTrDlDenseG<BroydenDev<N>> solver(crj);
+      snls::TrDeltaControl dc;
+      dc._deltaInit = 1.0;
+      solver.setupSolver(kMaxIter, NL_TOLER, &dc, 0);
+      for (int k = 0; k < N; ++k) { solver._x[k] = startGuess(i, npts); }
+      status[i] = static_cast<int>(solver.solve());
+      fevals[i] = solver.getNFEvals();
+      for (int k = 0; k < N; ++k) { x[i * N + k] = solver._x[k]; }
+   }
+}
+
+/// One thread per point, plain solve(), inside a plain GPU forall. This is
+/// how ExaCMech calls SNLS today; solve() must not use block-shared scratch
+/// or barriers here.
+template <int N>
+void gpuSoloSolve(int npts, double lambda, int* status, int* fevals, double* x)
+{
+   snls::forall<64>(0, npts, [=] __snls_hdev__ (int i) {
+      BroydenDev<N> crj{lambda};
+      snls::SNLSTrDlDenseG<BroydenDev<N>> solver(crj);
+      snls::TrDeltaControl dc;
+      dc._deltaInit = 1.0;
+      solver.setupSolver(kMaxIter, NL_TOLER, &dc, 0);
+      for (int k = 0; k < N; ++k) { solver._x[k] = startGuess(i, npts); }
+      status[i] = static_cast<int>(solver.solve());
+      fevals[i] = solver.getNFEvals();
+      for (int k = 0; k < N; ++k) { x[i * N + k] = solver._x[k]; }
+   });
+}
+
+/// NT threads per point through forall_team + solveTeam(). The solver
+/// object lives in block-shared memory (one slot per team), built by tid 0,
+/// as solveTeam() requires; the LU scratch is caller-provided per team.
+template <int N, int NT, int BLOCK>
+void gpuTeamSolve(int npts, double lambda, int* status, int* fevals, double* x)
+{
+   using Solver = snls::SNLSTrDlDenseG<BroydenDev<N>>;
+   constexpr int IPB = snls::ForallTeamPacking<BLOCK, NT>::itemsPerBlock;
+   constexpr int SOLVER_WORDS = (sizeof(Solver) + sizeof(double) - 1) / sizeof(double);
+   snls::forall_team<BLOCK, NT>(0, npts,
+      [=] __snls_hdev__ (int i, int tid, int nthreads, int teamBase, snls::TeamConsensus& consensus) {
+         RAJA_TEAM_SHARED double solverMem[IPB][SOLVER_WORDS];
+         RAJA_TEAM_SHARED double scratch[IPB][N * N + N];
+         RAJA_TEAM_SHARED int    piv[IPB][N + 1];
+         Solver* solver = reinterpret_cast<Solver*>(&solverMem[teamBase][0]);
+         // Only tid 0 ever calls computeRJ or touches the delta control, so
+         // its thread-local crj/dc can back the shared solver.
+         BroydenDev<N> crj{lambda};
+         snls::TrDeltaControl dc;
+         dc._deltaInit = 1.0;
+         if (tid == 0) {
+            new (solver) Solver(crj);
+            solver->setupSolver(kMaxIter, NL_TOLER, &dc, 0);
+            for (int k = 0; k < N; ++k) { solver->_x[k] = startGuess(i, npts); }
+         }
+         RAJA::LaunchContext{}.teamSync();
+         const snls::SNLSStatus_t st = solver->solveTeam(tid, nthreads, teamBase, consensus,
+                                                         &scratch[teamBase][0], &piv[teamBase][0]);
+         if (tid == 0) {
+            status[i] = static_cast<int>(st);
+            fevals[i] = solver->getNFEvals();
+            for (int k = 0; k < N; ++k) { x[i * N + k] = solver->_x[k]; }
+            solver->~Solver();
+         }
+      });
+}
+
+struct Results {
+   int npts;
+   int* status;
+   int* fevals;
+   double* x;
+   Results(int n, int ndim) : npts(n), status(managed<int>(n)), fevals(managed<int>(n)),
+                              x(managed<double>(n * ndim)) {}
+   ~Results() { SNLS_TEST_FREE(status); SNLS_TEST_FREE(fevals); SNLS_TEST_FREE(x); }
+};
+
+/// GPU results must match the host reference point by point: same exit
+/// status and function-evaluation count, and x to round-off (host and
+/// device code may contract multiply-adds differently).
+template <int N>
+void expectMatches(const Results& ref, const Results& got, const char* what)
+{
+   int nConv = 0, nNotConv = 0;
+   for (int i = 0; i < ref.npts; ++i) {
+      EXPECT_EQ(ref.status[i], got.status[i]) << what << " status, point " << i;
+      EXPECT_EQ(ref.fevals[i], got.fevals[i]) << what << " fevals, point " << i;
+      if (ref.status[i] == got.status[i] && ref.fevals[i] == got.fevals[i]) {
+         for (int k = 0; k < N; ++k) {
+            const double a = ref.x[i * N + k], b = got.x[i * N + k];
+            EXPECT_NEAR(a, b, 1e-10 * (1.0 + std::fabs(a))) << what << " x, point " << i << " k " << k;
+         }
+      }
+      (snls::isConverged(static_cast<snls::SNLSStatus_t>(ref.status[i])) ? nConv : nNotConv)++;
+   }
+   // The test only means something if converged and non-converged points
+   // are mixed together.
+   EXPECT_GT(nConv, 0) << what;
+   EXPECT_GT(nNotConv, 0) << what;
+}
+
+template <int N, int NT, int BLOCK>
+void runTeamCase(int npts, const Results& ref)
+{
+   Results got(npts, N);
+   gpuTeamSolve<N, NT, BLOCK>(npts, 0.9999, got.status, got.fevals, got.x);
+#if defined(RAJA_ENABLE_CUDA)
+   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+#else
+   ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+#endif
+   std::string what = "team N=" + std::to_string(N) + " NT=" + std::to_string(NT)
+                      + " BLOCK=" + std::to_string(BLOCK);
+   expectMatches<N>(ref, got, what.c_str());
+}
+
+/// Multi-team consensus loop on the GPU: per-point target iteration counts
+/// differ inside each block, and the main and remainder dispatches both
+/// run (npts is not a multiple of itemsPerBlock).
+template <int NT, int BLOCK>
+void gpuConsensusLoop(int npts, const int* target, int* done, int* syncs)
+{
+   snls::forall_team<BLOCK, NT>(0, npts,
+      [=] __snls_hdev__ (int i, int tid, int UNUSED(nthreads), int teamBase, snls::TeamConsensus& consensus) {
+         bool myActive = true;
+         int passes = 0;
+         while (true) {
+            consensus.report(tid, teamBase, myActive);
+            if (!consensus.anyActive()) { break; }
+            ++passes;
+            if (myActive && tid == 0) {
+               done[i] += 1;
+            }
+            RAJA::LaunchContext{}.teamSync();
+            myActive = done[i] < target[i];
+            RAJA::LaunchContext{}.teamSync();
+         }
+         if (tid == 0) { syncs[i] = passes; }
+      });
+}
+
+} // namespace team_test
+
+TEST(ForallTeamGPU, ConsensusLoopMultiTeam)
+{
+   team_test::BackendGuard gpu(snls::ExecutionStrategy::GPU);
+   const int npts = 100; // 64/4 = 16 teams per block -> 6 full blocks + 4 remainder
+   int* target = team_test::managed<int>(npts);
+   int* done   = team_test::managed<int>(npts);
+   int* passes = team_test::managed<int>(npts);
+   for (int i = 0; i < npts; ++i) { target[i] = 1 + (i * 7) % 13; done[i] = 0; passes[i] = -1; }
+   team_test::gpuConsensusLoop<4, 64>(npts, target, done, passes);
+   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+   for (int i = 0; i < npts; ++i) {
+      EXPECT_EQ(done[i], target[i]) << "point " << i;
+      // A team keeps looping until every team in its block is done, so it
+      // makes at least its own number of passes.
+      EXPECT_GE(passes[i], target[i]) << "point " << i;
+   }
+   SNLS_TEST_FREE(target); SNLS_TEST_FREE(done); SNLS_TEST_FREE(passes);
+}
+
+TEST(SolveGPU, SoloSolveInPlainForallMatchesHost)
+{
+   constexpr int N = 8;
+   const int npts = 333;
+   team_test::Results ref(npts, N), got(npts, N);
+   team_test::hostReference<N>(npts, 0.9999, ref.status, ref.fevals, ref.x);
+   team_test::BackendGuard gpu(snls::ExecutionStrategy::GPU);
+   team_test::gpuSoloSolve<N>(npts, 0.9999, got.status, got.fevals, got.x);
+   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+   team_test::expectMatches<N>(ref, got, "solo");
+}
+
+TEST(SolveTeamGPU, SharedSolverMatchesHostForTeamSizes)
+{
+   constexpr int N = 8;
+   const int npts = 333; // not a multiple of any itemsPerBlock used below
+   team_test::Results ref(npts, N);
+   team_test::hostReference<N>(npts, 0.9999, ref.status, ref.fevals, ref.x);
+   team_test::BackendGuard gpu(snls::ExecutionStrategy::GPU);
+   team_test::runTeamCase<N, 1, 32>(npts, ref);    // 32 teams of one per block
+   team_test::runTeamCase<N, 2, 64>(npts, ref);
+   team_test::runTeamCase<N, 4, 64>(npts, ref);
+   team_test::runTeamCase<N, 8, 64>(npts, ref);
+   team_test::runTeamCase<N, 16, 64>(npts, ref);   // more threads than rows
+   team_test::runTeamCase<N, 3, 64>(npts, ref);    // NT does not divide BLOCK
+   team_test::runTeamCase<N, 8, 256>(npts, ref);
+}
+#endif // __snls_gpu_active__
 
 #endif // SNLS_RAJA_PORT_SUITE

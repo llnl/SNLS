@@ -367,7 +367,7 @@ class SNLSTrDlDenseG_Batch
 
                snls::forall_team<SNLS_GPU_BLOCKS, nDim>(0, batch_size,
                   [=] __snls_hdev__ (int i, int tid, int nthreads, int teamBase,
-                                      auto& UNUSED(consensus))
+                                      snls::TeamConsensus& UNUSED(consensus))
                {  // start of cauchy point calculations
                   // Masking, not early return (design doc §3.4): a point
                   // that has already converged/failed, or whose previous
