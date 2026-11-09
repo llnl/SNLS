@@ -165,6 +165,93 @@ int SNLS_LUP_Solve
 // solves the system.  The original matrix is modified.
 //-----------------------------------------------------------------------------------------------
 
+/**
+ * @brief In-place LU factorization with partial pivoting of a dense,
+ * row-major n x n matrix, without row-pointer arrays.
+ *
+ * Same algorithm and the same floating-point operations, in the same order,
+ * as SNLS_LUP_Decompose(double**, ...) above, so the factors are bitwise
+ * identical, but rows are swapped physically and the matrix is indexed
+ * directly. The row-pointer version keeps an array of pointers on the stack
+ * and turns every element access into a pointer load plus an indirect load.
+ * On GPUs that keeps the matrix out of registers and makes the small
+ * per-point Newton solves a significant part of a material kernel; the
+ * direct-indexed version is noticeably faster there and no slower on CPUs.
+ *
+ * @param[in,out] a   n*n row-major matrix, overwritten by its LU factors
+ *                    (rows in pivoted order)
+ * @param[out]    p   pivot vector (n+1): p[i] is the original row now in
+ *                    row i; p[n] counts the row swaps
+ * @param[in]     tol pivot tolerance
+ * @return 0 on success, -1 if a pivot is smaller than tol. Unlike the
+ *         row-pointer version this does not print; callers report it.
+ */
+template<int n>
+__snls_hdev__
+inline
+int SNLS_LUP_DecomposeDense
+(
+   double* const a  ,
+   int*    const p  ,
+   double        tol
+)
+{
+   for (int i = 0; i <= n; ++i) { p[i] = i; }
+   for (int i = 0; i < n; ++i) {
+      // pivot search: first row with the largest |a(k,i)|, k >= i
+      int imax = i;
+      double maxa = 0.0;
+      for (int k = i; k < n; ++k) {
+         const double absa = fabs(a[k * n + i]);
+         if (absa > maxa) { maxa = absa; imax = k; }
+      }
+      if (maxa < tol) {
+         return -1;
+      }
+      if (imax != i) {
+         for (int c = 0; c < n; ++c) {
+            const double tmp = a[i * n + c];
+            a[i * n + c] = a[imax * n + c];
+            a[imax * n + c] = tmp;
+         }
+         const int tmp = p[i]; p[i] = p[imax]; p[imax] = tmp;
+         p[n]++;
+      }
+      for (int j = i + 1; j < n; ++j) {
+         a[j * n + i] /= a[i * n + i];
+         for (int k = i + 1; k < n; ++k) {
+            a[j * n + k] -= (a[j * n + i] * a[i * n + k]);
+         }
+      }
+   }
+   return 0;
+}
+
+/**
+ * @brief Forward/back substitution with factors from SNLS_LUP_DecomposeDense.
+ * Bitwise identical to SNLS_LUP_Solve(double**, ...) above. b must not alias x.
+ */
+template<int n>
+__snls_hdev__
+inline
+void SNLS_LUP_SubstituteDense
+(
+   const double* const a,
+   const int*    const p,
+         double* const x,
+   const double* const b
+)
+{
+   for (int i = 0; i < n; ++i) {
+      x[i] = b[p[i]];
+      for (int k = 0; k < i; ++k) { x[i] -= a[i * n + k] * x[k]; }
+   }
+   for (int i = n - 1; i >= 0; i--) {
+      for (int k = i + 1; k < n; ++k) { x[i] -= a[i * n + k] * x[k]; }
+      x[i] = x[i] / a[i * n + i];
+   }
+}
+
 template<int n> // size of the system (NxN)
 __snls_hdev__ 
 int SNLS_LUP_Solve 
@@ -175,18 +262,15 @@ int SNLS_LUP_Solve
          double        tol=1e-50   ///< error tolerance for degeneracy test
 )
 {
-   int      err = 0  ;   // default error return
-   double  *mtx[n  ] ;   // local row pointers
-   int      piv[n+1] ;   // local pivot vector
-
-   { for (int i=0,k=0; (i<n); ++i, k+=n) mtx[i]=(a+k); }   // (init matrix row-pointers)
-
+   // Dense (row-pointer-free) path; bitwise identical to factoring with
+   // SNLS_LUP_Decompose(double**) and solving with SNLS_LUP_Solve(double**).
+   int err = 0;
+   int piv[n+1];
    if (x && b && (n>0))
    {
-                err = ::SNLS_LUP_Decompose<n>(mtx,piv,tol);    // mtx = LU(mtx)
-      if (!err) err = ::SNLS_LUP_Solve<n>    (mtx,piv,x,b);    // solve for x 
+      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, tol);
+      if (!err) { ::SNLS_LUP_SubstituteDense<n>(a, piv, x, b); }
    }
-
    return(err);
 }
 
@@ -204,27 +288,23 @@ int SNLS_LUP_SolveX
    double        tol=1e-50  ///< error tolerance for degeneracy test
 )
 {
+   // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDense.
    int      err = 0;    // default error return
-   double  *mtx[n  ];   // local row pointers 
-   double   wrk[n  ];   // local workspace 
-   int      piv[n+1];   // local pivot vector 
-
-   { for (int i=0,k=0; (i<n); ++i, k+=n) mtx[i]=(a+k); }   // (init matrix row-pointers)
-
+   double   wrk[n  ];   // local workspace
+   int      piv[n+1];   // local pivot vector
    if (xb && (n>0))
    {
-      err = ::SNLS_LUP_Decompose<n>(mtx,piv,tol);    // mtx = LU(mtx)
+      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, tol);
       if (!err) {
          for (int iRHS=0; iRHS<nRHS; ++iRHS) {
             double* xThis = &(xb[iRHS*n]);
             for (int iX=0; iX<n; ++iX) {
                wrk[iX] = xThis[iX];
             }
-            err += ::SNLS_LUP_Solve<n>(mtx,piv,xThis,wrk);
+            ::SNLS_LUP_SubstituteDense<n>(a, piv, xThis, wrk);
          }
       }
    }
-
    return(err);
 }
 
