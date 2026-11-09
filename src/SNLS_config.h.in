@@ -9,3 +9,9 @@
 #cmakedefine SNLS_RAJA_PORT_SUITE
 #cmakedefine SNLS_USE_LAPACK
 #cmakedefine SNLS_DEBUG
+#cmakedefine SNLS_OPENMP
+
+// SNLS's (and its users') OpenMP code paths check OPENMP_ENABLE.
+#if defined(SNLS_OPENMP) && !defined(OPENMP_ENABLE)
+#define OPENMP_ENABLE
+#endif

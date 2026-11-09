@@ -35,6 +35,13 @@ if(USE_LAPACK)
     set(SNLS_USE_LAPACK "1" CACHE STRING "")
 endif()
 
+# The OpenMP code paths in SNLS (and in codes using SNLS_config.h, e.g.
+# ExaCMech) are guarded by OPENMP_ENABLE, which nothing used to define,
+# so ENABLE_OPENMP builds silently ran the "OpenMP" strategy serially.
+if(ENABLE_OPENMP)
+    set(SNLS_OPENMP "1" CACHE STRING "")
+endif()
+
 
 if(CMAKE_BUILD_TYPE MATCHES DEBUG)
     set(SNLS_DEBUG "1" CACHE STRING "")
