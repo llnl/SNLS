@@ -28,6 +28,39 @@ struct TrDeltaInput {
 class TrDeltaControl
 {
 public:
+   /**
+    * Decrease delta after a rejected step so that the retried step differs.
+    *
+    * A rejected step is retried from the same x with the same Newton step. If
+    * the rejected step was the full Newton step (took_full) and delta is still
+    * >= normfull afterwards, the full Newton step still fits in the trust
+    * region and the retry would be the identical step: same residual, same
+    * rejection, one wasted residual/Jacobian evaluation. decrDelta's took_full
+    * branch uses the geometric mean of delta and normfull, so one call does
+    * not guarantee delta < normfull. This keeps decreasing until it does (or
+    * deltaMin is reached), which lands on the same delta the wasted retries
+    * would have produced. The loop terminates: repeated took_full decreases
+    * converge to xiDecDelta^2 * normfull < normfull.
+    *
+    * Only valid for solvers whose retry reuses the same Newton step (the
+    * Jacobian is unchanged by a rejection), e.g. SNLSTrDlDenseG and its batch
+    * version. Not for SNLSHybrdTrDLDenseG, which updates its Jacobian
+    * approximation from the rejected trial, so its retry is a different step.
+    *
+    * Ported from ExaConstit's trust-region solver (TrDeltaControl::UpdateDelta).
+    */
+   __snls_hdev__
+   bool decrDeltaPastFullStep(void* strm, double& delta, double normfull, bool took_full) const
+   {
+      bool success = true;
+      if (took_full) {
+         while (success && (delta >= normfull)) {
+            success = this->decrDelta(strm, delta, normfull, took_full);
+         }
+      }
+      return success;
+   }
+
    __snls_hdev__
    TrDeltaControl() :
       _xiLG(0.75),
@@ -197,7 +230,7 @@ public:
          // have already decreased delta (rho < 0)
          reject = true;
       }
-      
+
       return success;
    }
 
@@ -281,7 +314,7 @@ public:
          // have already decreased delta (rho < 0)
          reject = true;
       }
-      
+
       return success;
    }
 

@@ -211,6 +211,10 @@ void updateDelta(const int offset,
          // got an error doing the evaluation
          // try to cut back step size and go again
          bool deltaSuccess = deltaControl->decrDelta(nullptr, delta(i + offset), nr_norm(i), use_nr(i) ) ;
+         // The retry must differ from the failed full Newton step.
+         if ( deltaSuccess ) {
+            deltaSuccess = deltaControl->decrDeltaPastFullStep(nullptr, delta(i + offset), nr_norm(i), use_nr(i));
+         }
          if ( ! deltaSuccess ) {
             status[i + offset] = deltaFailure;
             fevals[i + offset] = mfevals;
@@ -232,6 +236,11 @@ void updateDelta(const int offset,
             bool deltaSuccess = deltaControl->updateDelta(nullptr,
                                                          delta(i + offset), res(i + offset), res_0(i), pred_resid(i),
                                                          reject_prev(i), use_nr(i), nr_norm(i)) ;
+            // The batch solver reuses the Newton step after a rejection, so a
+            // rejected full Newton step must not be retried unchanged.
+            if ( deltaSuccess && reject_prev(i) ) {
+               deltaSuccess = deltaControl->decrDeltaPastFullStep(nullptr, delta(i + offset), nr_norm(i), use_nr(i));
+            }
             if ( ! deltaSuccess ) {
                status[i + offset] = deltaFailure;
                fevals[i + offset] = mfevals;

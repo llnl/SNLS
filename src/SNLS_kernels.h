@@ -232,7 +232,12 @@ void snls_swap(T& v1, T& v2) {
    const T v3(v1); v1 = v2; v2 = v3;
 }
 
-template<int nDim>
+/// IdenticalRetry: true for solvers whose retry after a rejection reuses the
+/// same Newton step (SNLSTrDlDenseG). Then a rejected full Newton step is
+/// followed by enough delta decreases that the retry actually differs (see
+/// TrDeltaControl::decrDeltaPastFullStep). False keeps the original
+/// behavior, which SNLSHybrdTrDLDenseG needs.
+template<int nDim, bool IdenticalRetry = false>
 __snls_hdev__
 inline
 void updateDelta(const TrDeltaControl* const deltaControl,
@@ -260,6 +265,12 @@ void updateDelta(const TrDeltaControl* const deltaControl,
       // got an error doing the evaluation
       // try to cut back step size and go again
       bool deltaSuccess = deltaControl->decrDelta(os, delta, nr_norm, use_nr );
+      // The retry must differ from the failed full Newton step.
+      if constexpr (IdenticalRetry) {
+         if ( deltaSuccess ) {
+            deltaSuccess = deltaControl->decrDeltaPastFullStep(os, delta, nr_norm, use_nr);
+         }
+      }
       if ( ! deltaSuccess ) {
          status = deltaFailure ;
          return; // while ( _nIters < _maxIter )
@@ -292,6 +303,12 @@ void updateDelta(const TrDeltaControl* const deltaControl,
          bool deltaSuccess = deltaControl->updateDelta(os,
                                                       delta, res, res_0, pred_resid,
                                                       reject_prev, use_nr, nr_norm, rhoLast) ;
+         // A rejected full Newton step must not be retried unchanged.
+         if constexpr (IdenticalRetry) {
+            if ( deltaSuccess && reject_prev ) {
+               deltaSuccess = deltaControl->decrDeltaPastFullStep(os, delta, nr_norm, use_nr);
+            }
+         }
          if ( ! deltaSuccess ) {
             status = deltaFailure ;
             return; // while ( _nIters < _maxIter ) 

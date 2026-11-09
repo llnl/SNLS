@@ -305,7 +305,7 @@ class SNLSTrDlDenseG
             //
             {
                bool rjSuccess = this->computeRJ(residual, Jacobian) ; // at _x
-               snls::updateDelta<_nDim>(_deltaControl, residual, res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
+               snls::updateDelta<_nDim, true>(_deltaControl, residual, res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
                                         _delta, _res, _rhoLast, reject_prev, _status, _os);
                if(_status != SNLSStatus_t::unConverged) { break; }
             }
@@ -602,7 +602,7 @@ class SNLSTrDlDenseG
                      _reject_prev = false;
 
                      bool rjSuccess = this->computeRJ(residual, Jacobian) ; // at _x
-                     snls::updateDelta<_nDim>(_deltaControl, residual, res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
+                     snls::updateDelta<_nDim, true>(_deltaControl, residual, res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
                                               _delta, _res, _rhoLast, _reject_prev, _status, _os);
 
                      if ( _reject_prev ) {

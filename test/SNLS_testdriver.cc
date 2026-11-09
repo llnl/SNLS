@@ -164,3 +164,32 @@ TEST(snls,newtonbb_c)
    EXPECT_LT( fabs(x-FUNASOLN), 1e-7 ) << "Expected the correct solution" ;
    EXPECT_EQ( solver.getNFEvals(), 10 ) << "Expected 10 function evaluations for this case" ;
 }
+
+// After a rejected full Newton step, decrDeltaPastFullStep must leave delta
+// below the Newton step norm (so the retry is a different step), landing on
+// exactly the delta that repeated single decrDelta calls (the identical,
+// wasted retries) would have produced.
+TEST(snls, decr_delta_past_full_step)
+{
+   snls::TrDeltaControl dc;
+   const double normfull = 0.05;
+
+   double deltaRepeated = 1.0;
+   int nWasted = 0;
+   while (deltaRepeated >= normfull) {
+      ASSERT_TRUE(dc.decrDelta(nullptr, deltaRepeated, normfull, true));
+      ++nWasted;
+   }
+   EXPECT_GT(nWasted, 1) << "case should need more than one decrease";
+
+   double delta = 1.0;
+   ASSERT_TRUE(dc.decrDelta(nullptr, delta, normfull, true)); // the usual single decrease
+   ASSERT_TRUE(dc.decrDeltaPastFullStep(nullptr, delta, normfull, true));
+   EXPECT_LT(delta, normfull);
+   EXPECT_EQ(delta, deltaRepeated);
+
+   // No change when the rejected step was not the full Newton step.
+   double deltaNotFull = 0.01;
+   ASSERT_TRUE(dc.decrDeltaPastFullStep(nullptr, deltaNotFull, normfull, false));
+   EXPECT_EQ(deltaNotFull, 0.01);
+}
