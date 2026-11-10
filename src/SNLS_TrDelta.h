@@ -133,13 +133,13 @@ public:
       {
          set_where(low, delta, R(_deltaMin));
 #ifdef __snls_host_only__
-         if constexpr (snls::lanes_of<R>() == 1) {
+         if constexpr (snls::is_scalar_value<R>()) {
             if (strm) { *((std::ostream *) strm) << "delta now at min " << delta << std::endl ; }
          }
 #endif
       }
 #ifdef __snls_host_only__
-      else if constexpr (snls::lanes_of<R>() == 1) {
+      else if constexpr (snls::is_scalar_value<R>()) {
          if (strm) { *((std::ostream *) strm) << "decr delta to " << delta << std::endl ; }
       }
 #endif
@@ -164,13 +164,13 @@ public:
       {
          set_where(high, delta, R(_deltaMax));
 #ifdef __snls_host_only__
-         if constexpr (snls::lanes_of<R>() == 1) {
+         if constexpr (snls::is_scalar_value<R>()) {
             if (strm) { *((std::ostream *) strm) << "delta now at max " << delta << std::endl ; }
          }
 #endif
       }
 #ifdef __snls_host_only__
-      else if constexpr (snls::lanes_of<R>() == 1) {
+      else if constexpr (snls::is_scalar_value<R>()) {
          if (strm) { *((std::ostream *) strm) << "incr delta to "    << delta << std::endl ; }
       }
 #endif
@@ -211,7 +211,7 @@ public:
          const auto atMax = zeroPred && (delta >= _deltaMax);
          if ( any(atMax) ) {
 #ifdef __snls_host_only__
-            if constexpr (snls::lanes_of<R>() == 1) {
+            if constexpr (snls::is_scalar_value<R>()) {
                if (strm) { *((std::ostream *) strm) << "predicted change is zero and delta at max" << std::endl; }
             }
 #endif
@@ -220,7 +220,7 @@ public:
          const auto force = zeroPred && !atMax;
          if ( any(force) ) {
 #ifdef __snls_host_only__
-            if constexpr (snls::lanes_of<R>() == 1) {
+            if constexpr (snls::is_scalar_value<R>()) {
                if (strm) { *((std::ostream *) strm) << "predicted change is zero, forcing delta larger" << std::endl; }
             }
 #endif
@@ -232,7 +232,7 @@ public:
       {
          set_where(nonzeroPred, rho, R(actual_change / select(nonzeroPred, pred_change, R(1.0))));
 #ifdef __snls_host_only__
-         if constexpr (snls::lanes_of<R>() == 1) {
+         if constexpr (snls::is_scalar_value<R>()) {
             if (strm) { *((std::ostream *) strm) << "rho = " << rho << std::endl; }
          }
 #endif

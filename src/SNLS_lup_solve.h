@@ -222,7 +222,7 @@ snls::mask_t<R> SNLS_LUP_DecomposeDenseV
          const R absa = fabs(a[k * n + i]);
          const auto bigger = (absa > maxa);
          if constexpr (snls::lanes_of<R>() == 1) {
-            if (bigger) { maxa = absa; imax = k; }
+            if (snls::mask_lane(bigger, 0)) { maxa = absa; imax = k; }
          }
          else {
             maxa = select(bigger, absa, maxa);

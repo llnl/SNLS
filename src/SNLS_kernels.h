@@ -127,7 +127,7 @@ void doglegV(const snls::mask_t<R>& active,
       }
       set_where(newton, pred_resid, R(0e0));
 #ifdef __snls_host_only__
-      if constexpr (snls::lanes_of<R>() == 1) {
+      if constexpr (snls::is_scalar_value<R>()) {
          if ( _os != nullptr ) {
             *_os << "trying newton step" << std::endl ;
          }
@@ -160,7 +160,7 @@ void doglegV(const snls::mask_t<R>& active,
             set_where(leg1, pred_resid, R(sqrt(fmax(2.0 * val + res_0 * res_0, R(0.0)))));
          }
 #ifdef __snls_host_only__
-         if constexpr (snls::lanes_of<R>() == 1) {
+         if constexpr (snls::is_scalar_value<R>()) {
             if ( _os != nullptr ) {
                *_os << "trying step along first leg" << std::endl ;
             }
@@ -194,7 +194,7 @@ void doglegV(const snls::mask_t<R>& active,
             set_where(leg2, pred_resid, R(omb * res_cauchy));
          }
 #ifdef __snls_host_only__
-         if constexpr (snls::lanes_of<R>() == 1) {
+         if constexpr (snls::is_scalar_value<R>()) {
             if ( _os != nullptr ) {
                *_os << "trying step along second leg" << std::endl ;
             }
@@ -291,7 +291,7 @@ void updateDeltaV(const snls::mask_t<R>& m,
    if ( any(evalOk) ) {
       set_where(evalOk, res, R(snls::linalg::norm<nDim>(residual)));
 #ifdef __snls_host_only__
-      if constexpr (snls::lanes_of<R>() == 1) {
+      if constexpr (snls::is_scalar_value<R>()) {
          if ( os != nullptr ) {
             *os << "res = " << res << std::endl ;
          }
@@ -301,7 +301,7 @@ void updateDeltaV(const snls::mask_t<R>& m,
       const auto conv = evalOk && ( res < tolerance );
       if ( any(conv) ) {
 #ifdef __snls_host_only__
-         if constexpr (snls::lanes_of<R>() == 1) {
+         if constexpr (snls::is_scalar_value<R>()) {
             if ( os != nullptr ) {
                *os << "converged" << std::endl ;
             }
