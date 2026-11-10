@@ -221,28 +221,50 @@ snls::mask_t<R> SNLS_LUP_DecomposeDenseV
       for (int k = i; k < n; ++k) {
          const R absa = fabs(a[k * n + i]);
          const auto bigger = (absa > maxa);
-         maxa = select(bigger, absa, maxa);
-         imax = select<I>(bigger, I(k), imax);
+         if constexpr (snls::lanes_of<R>() == 1) {
+            if (bigger) { maxa = absa; imax = k; }
+         }
+         else {
+            maxa = select(bigger, absa, maxa);
+            imax = select<I>(bigger, I(k), imax);
+         }
       }
       ok = ok && !(maxa < tol);
       if (!any(ok)) {
          return ok;
       }
-      // swap rows i and imax (each point its own imax)
-      for (int k = i + 1; k < n; ++k) {
-         const auto sw = (imax == k);
-         if (any(sw)) {
+      // swap rows i and imax
+      if constexpr (snls::lanes_of<R>() == 1) {
+         // one point: swap with the pivot row directly (a masked loop over
+         // the candidate rows, as below, costs a GPU kernel ~600 bytes of
+         // stack frame)
+         if (imax != i) {
             for (int c = 0; c < n; ++c) {
-               const R ti = a[i * n + c];
-               const R tk = a[k * n + c];
-               a[i * n + c] = select(sw, tk, ti);
-               a[k * n + c] = select(sw, ti, tk);
+               const R tmp = a[i * n + c];
+               a[i * n + c] = a[imax * n + c];
+               a[imax * n + c] = tmp;
             }
-            const I pi = p[i];
-            const I pk = p[k];
-            p[i] = select<I>(sw, pk, pi);
-            p[k] = select<I>(sw, pi, pk);
-            p[n] = p[n] + select<I>(sw, I(1), I(0));
+            const I tmp = p[i]; p[i] = p[imax]; p[imax] = tmp;
+            p[n]++;
+         }
+      }
+      else {
+         // a pack: each point has its own pivot row
+         for (int k = i + 1; k < n; ++k) {
+            const auto sw = (imax == k);
+            if (any(sw)) {
+               for (int c = 0; c < n; ++c) {
+                  const R ti = a[i * n + c];
+                  const R tk = a[k * n + c];
+                  a[i * n + c] = select(sw, tk, ti);
+                  a[k * n + c] = select(sw, ti, tk);
+               }
+               const I pi = p[i];
+               const I pk = p[k];
+               p[i] = select<I>(sw, pk, pi);
+               p[k] = select<I>(sw, pi, pk);
+               p[n] = p[n] + select<I>(sw, I(1), I(0));
+            }
          }
       }
       rd[i] = 1.0 / select(ok, a[i * n + i], R(1.0));
