@@ -89,6 +89,9 @@ class SNLSTrDlDenseG
       __snls_hdev__ double  getRhoLast() const { return(_rhoLast); }
       __snls_hdev__ double  getDelta  () const { return(_delta  ); }
       __snls_hdev__ double  getRes    () const { return(_res    ); }
+      __snls_hdev__ int     getNIters () const { return(_nIters ); }
+      /// Current solver status (e.g. after solveInit()/solveStep() calls)
+      __snls_hdev__ SNLSStatus_t getStatus() const { return(_status ); }
 
       // setX can be used to set the initial guess
       __snls_hdev__ inline void setX( const double* const x ) {
@@ -149,8 +152,118 @@ class SNLSTrDlDenseG
        * @return the solver's exit status, as before.
        */
       __snls_hdev__ SNLSStatus_t solve() {
-         snls::TeamActivityConsensus<1> soloConsensus;
-         return solveImpl<false>(0, 1, 0, soloConsensus, nullptr, nullptr);
+         double residual[_nDim];
+         double Jacobian[_nXnDim];
+         solveInit(residual, Jacobian);
+         while ( solveStep(residual, Jacobian) ) {}
+         return _status ;
+      }
+
+      /**
+       * @brief Step-wise form of solve(): solveInit() followed by repeated
+       * solveStep() calls does exactly what solve() does (solve() is
+       * implemented that way).
+       *
+       * Lets a caller interleave other work between Newton iterations,
+       * e.g. a GPU kernel that keeps every lane on the same code path by
+       * advancing each lane's point by one iteration per round. Like the
+       * batch and hybrid solvers, the residual/Jacobian scratch is
+       * caller-owned and must be the same buffers for every step of one
+       * solve.
+       *
+       * @param[out] residual _nDim scratch; residual at _x on return
+       * @param[out] Jacobian _nDim*_nDim scratch; Jacobian at _x on return
+       * @return the status: unConverged if iterating should continue
+       *         (solveStep may be called), initEvalFailure otherwise.
+       */
+      __snls_hdev__ SNLSStatus_t solveInit(double* const residual,
+                                           double* const Jacobian) {
+         if ( _deltaControl == nullptr ) {
+            SNLS_FAIL("solve", "_deltaControl not set") ;
+         }
+         _status = unConverged ;
+         _fevals = 0 ;
+         _nJFact = 0 ;
+         _nIters = 0 ;
+         _reject_prev = false ;
+
+         _delta = _deltaControl->getDeltaInit() ;
+#ifdef __snls_host_only__
+         if (_os) { *_os << "initial delta = " << _delta << std::endl ; }
+#endif
+         bool rjSuccess = this->computeRJ(residual, Jacobian) ; // at _x
+         if ( !(rjSuccess) ) {
+            _status = initEvalFailure ;
+            return _status ;
+         }
+         _res = snls::linalg::norm<_nDim>(residual);
+#ifdef __snls_host_only__
+         if (_os) { *_os << "res = " << _res << std::endl ; }
+#endif
+         _step_res_0 = _res ;
+         _step_Jg_2 = 0.0 ;
+         return _status ;
+      }
+
+      /**
+       * @brief One Newton (trust-region dogleg) iteration of the step-wise
+       * solve; see solveInit().
+       *
+       * @param[in,out] residual the same scratch passed to solveInit()
+       * @param[in,out] Jacobian the same scratch passed to solveInit()
+       * @return true if the solve is still unConverged and below maxIter
+       *         after this call (call solveStep again), false once it has
+       *         converged, failed or hit maxIter (see the status). Calling
+       *         it when it would not iterate does nothing and returns false.
+       */
+      __snls_hdev__ bool solveStep(double* const residual,
+                                   double* const Jacobian) {
+         if ( !(( _status == SNLSStatus_t::unConverged ) && ( _nIters < _maxIter )) ) {
+            return false;
+         }
+         _nIters += 1;
+
+         if (!_reject_prev) {
+            // The LU solve is in place, so the gradient terms come first
+            snls::linalg::matTVecMult<_nDim, _nDim>(Jacobian, residual, _step_grad);
+            double ntemp[_nDim] ;
+            snls::linalg::matVecMult<_nDim, _nDim>(Jacobian, _step_grad, ntemp);
+            _step_Jg_2 = snls::linalg::dotProd<_nDim>(ntemp, ntemp);
+         }
+
+         // after a rejected step the Newton step is still valid
+         bool sol_stat = true;
+         if (!_reject_prev) {
+            sol_stat = this->template computeNewtonStep<false>(0, 1, nullptr, Jacobian, residual, _step_nrStep);
+         }
+
+         if (!sol_stat) {
+            _status = SNLSStatus_t::linearSolveFailure;
+         } else {
+            double pred_resid;
+            bool use_nr = false;
+            double delx[_nDim];
+            const double nr_norm = snls::linalg::norm<_nDim>(_step_nrStep);
+            snls::dogleg<_nDim>(_delta, _step_res_0, nr_norm, _step_Jg_2, _step_grad, _step_nrStep,
+                                delx, _x, pred_resid, use_nr, _os);
+            _reject_prev = false;
+
+            bool rjSuccess = this->computeRJ(residual, Jacobian) ; // at _x
+            snls::updateDelta<_nDim, true>(_deltaControl, residual, _step_res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
+                                           _delta, _res, _rhoLast, _reject_prev, _status, _os);
+
+            if ( _reject_prev ) {
+#ifdef __snls_host_only__
+               if ( _os != nullptr ) {
+                  *_os << "rejecting solution" << std::endl ;
+               }
+#endif
+               _res = _step_res_0 ;
+               this->reject( delx ) ;
+            }
+            _step_res_0 = _res;
+         }
+         return ( _status == SNLSStatus_t::unConverged ) && ( _nIters < _maxIter );
       }
 
       /**
@@ -799,6 +912,9 @@ class SNLSTrDlDenseG
       /// happens at all, so every thread in the team must see the same
       /// value. Reset at the start of every solveImpl() call.
       bool _reject_prev ;
+      /// State carried between solveStep() calls (see solveInit())
+      double _step_res_0, _step_Jg_2 ;
+      double _step_nrStep[_nDim], _step_grad[_nDim] ;
 #endif
 
    private:

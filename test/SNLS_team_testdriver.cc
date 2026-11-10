@@ -708,6 +708,56 @@ TEST(SolveTeamNonBatch, DifferentSizedSequenceSelfManagedVsSharedScratch)
 }
 
 
+/**
+ * solve() is now implemented as solveInit() + repeated solveStep(). Check it
+ * against solveTeam() with a team of one on the host, which still runs the
+ * original unified Newton loop (teamSync() is a no-op there), and against a
+ * hand-written step loop: same x (bitwise), status, function evaluations
+ * and iterations, over starting guesses that converge in different numbers
+ * of iterations (some needing rejected steps).
+ */
+TEST(SolveStep, MatchesUnifiedLoopBitwise)
+{
+   constexpr double lambda = 0.9999;
+   constexpr int nDimSys = 8;
+   for (int ig = 0; ig < 12; ++ig) {
+      const double guess = -2.0 + 0.3 * ig;
+      double xs[3][nDimSys];
+      int fe[3], it[3];
+      snls::SNLSStatus_t st[3];
+      for (int v = 0; v < 3; ++v) {
+         auto crj = broyden_lambda(lambda, nDimSys);
+         snls::SNLSTrDlDenseG<decltype(crj), nDimSys> solver(crj);
+         snls::TrDeltaControl dc;
+         dc._deltaInit = 1.0;
+         solver.setupSolver(NL_MAXITER, NL_TOLER, &dc, 0);
+         for (int k = 0; k < nDimSys; ++k) { solver._x[k] = guess + 0.01 * k; }
+         if (v == 0) {
+            st[v] = solver.solve();
+         } else if (v == 1) {
+            snls::TeamActivityConsensus<1> consensus;
+            st[v] = solver.solveTeam(0, 1, 0, consensus);
+         } else {
+            double r[nDimSys], J[nDimSys * nDimSys];
+            solver.solveInit(r, J);
+            while (solver.solveStep(r, J)) {}
+            st[v] = solver.getStatus();
+         }
+         solver.getX(xs[v]);
+         fe[v] = solver.getNFEvals();
+         it[v] = solver.getNIters();
+      }
+      for (int v = 1; v < 3; ++v) {
+         EXPECT_EQ(st[0], st[v]) << "guess " << guess << " variant " << v;
+         EXPECT_EQ(fe[0], fe[v]) << "guess " << guess << " variant " << v;
+         EXPECT_EQ(it[0], it[v]) << "guess " << guess << " variant " << v;
+         for (int k = 0; k < nDimSys; ++k) {
+            EXPECT_EQ(xs[0][k], xs[v][k]) << "guess " << guess << " variant " << v << " k " << k;
+         }
+      }
+   }
+}
+
 #if defined(__snls_gpu_active__)
 // ---------------------------------------------------------------------------
 // GPU tests. On the host RAJA_TEAM_SHARED and teamSync() do nothing, so only
