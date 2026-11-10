@@ -8,6 +8,7 @@
 #include "SNLS_config.h" // for SNLS_RAJA_PORT_SUITE / SNLS_RAJA_ONLY, which gate the cooperative overloads
 #include "SNLS_gpu_portability.h"
 #include "SNLS_port.h"
+#include "SNLS_value_type.h"
 
 //-----------------------------------------------------------------------------------------------
 // SNLS_lup_solve
@@ -198,6 +199,66 @@ int SNLS_LUP_Solve
  * @return 0 on success, -1 if a pivot is smaller than tol. Unlike the
  *         row-pointer version this does not print; callers report it.
  */
+template<int n, class R>
+__snls_hdev__
+inline
+snls::mask_t<R> SNLS_LUP_DecomposeDenseV
+(
+   R*                    const a  ,
+   snls::index_t<R>*     const p  ,
+   R*                    const rd ,
+   double                      tol
+)
+{
+   using snls::select; using snls::any; using snls::all;
+   using I = snls::index_t<R>;
+   snls::mask_t<R> ok = snls::all_lanes<R>();
+   for (int i = 0; i <= n; ++i) { p[i] = i; }
+   for (int i = 0; i < n; ++i) {
+      // pivot search: first row with the largest |a(k,i)|, k >= i
+      I imax = i;
+      R maxa = 0.0;
+      for (int k = i; k < n; ++k) {
+         const R absa = fabs(a[k * n + i]);
+         const auto bigger = (absa > maxa);
+         maxa = select(bigger, absa, maxa);
+         imax = select<I>(bigger, I(k), imax);
+      }
+      ok = ok && !(maxa < tol);
+      if (!any(ok)) {
+         return ok;
+      }
+      // swap rows i and imax (each point its own imax)
+      for (int k = i + 1; k < n; ++k) {
+         const auto sw = (imax == k);
+         if (any(sw)) {
+            for (int c = 0; c < n; ++c) {
+               const R ti = a[i * n + c];
+               const R tk = a[k * n + c];
+               a[i * n + c] = select(sw, tk, ti);
+               a[k * n + c] = select(sw, ti, tk);
+            }
+            const I pi = p[i];
+            const I pk = p[k];
+            p[i] = select<I>(sw, pk, pi);
+            p[k] = select<I>(sw, pi, pk);
+            p[n] = p[n] + select<I>(sw, I(1), I(0));
+         }
+      }
+      rd[i] = 1.0 / select(ok, a[i * n + i], R(1.0));
+      for (int j = i + 1; j < n; ++j) {
+         const R l = a[j * n + i] * rd[i];
+         a[j * n + i] = l;
+         for (int k = i + 1; k < n; ++k) {
+            a[j * n + k] -= l * a[i * n + k];
+         }
+      }
+   }
+   return ok;
+}
+
+/// SNLS_LUP_DecomposeDenseV for one point (double); 0 on success, -1 if a
+/// pivot is smaller than tol.
 template<int n>
 __snls_hdev__
 inline
@@ -209,37 +270,7 @@ int SNLS_LUP_DecomposeDense
    double        tol
 )
 {
-   for (int i = 0; i <= n; ++i) { p[i] = i; }
-   for (int i = 0; i < n; ++i) {
-      // pivot search: first row with the largest |a(k,i)|, k >= i
-      int imax = i;
-      double maxa = 0.0;
-      for (int k = i; k < n; ++k) {
-         const double absa = fabs(a[k * n + i]);
-         if (absa > maxa) { maxa = absa; imax = k; }
-      }
-      if (maxa < tol) {
-         return -1;
-      }
-      if (imax != i) {
-         for (int c = 0; c < n; ++c) {
-            const double tmp = a[i * n + c];
-            a[i * n + c] = a[imax * n + c];
-            a[imax * n + c] = tmp;
-         }
-         const int tmp = p[i]; p[i] = p[imax]; p[imax] = tmp;
-         p[n]++;
-      }
-      rd[i] = 1.0 / a[i * n + i];
-      for (int j = i + 1; j < n; ++j) {
-         const double l = a[j * n + i] * rd[i];
-         a[j * n + i] = l;
-         for (int k = i + 1; k < n; ++k) {
-            a[j * n + k] -= l * a[i * n + k];
-         }
-      }
-   }
-   return 0;
+   return ::SNLS_LUP_DecomposeDenseV<n>(a, p, rd, tol) ? 0 : -1;
 }
 
 /**
@@ -247,28 +278,48 @@ int SNLS_LUP_DecomposeDense
  * (a, p and the diagonal reciprocals rd). Bitwise identical to
  * SNLS_LUP_Solve(double**, ...) above. b must not alias x.
  */
-template<int n>
+template<int n, class R>
 __snls_hdev__
 inline
 void SNLS_LUP_SubstituteDense
 (
-   const double* const a,
-   const int*    const p,
-   const double* const rd,
-         double* const x,
-   const double* const b
+   const R*                const a,
+   const snls::index_t<R>* const p,
+   const R*                const rd,
+         R*                const x,
+   const R*                const b
 )
 {
    for (int i = 0; i < n; ++i) {
-      double s = b[p[i]];
+      R s = snls::value_traits<R>::gather(b, p[i]);
       for (int k = 0; k < i; ++k) { s -= a[i * n + k] * x[k]; }
       x[i] = s;
    }
    for (int i = n - 1; i >= 0; i--) {
-      double s = x[i];
+      R s = x[i];
       for (int k = i + 1; k < n; ++k) { s -= a[i * n + k] * x[k]; }
       x[i] = s * rd[i];
    }
+}
+
+/// Solves a x = b (a dense, row-major, overwritten); the points whose
+/// pivots were all >= tol.
+template<int n, class R>
+__snls_hdev__
+inline
+snls::mask_t<R> SNLS_LUP_SolveV
+(
+         R* const a  ,
+         R* const x  ,
+   const R* const b  ,
+         double   tol=1e-50
+)
+{
+   snls::index_t<R> piv[n+1];
+   R rd[n];
+   const snls::mask_t<R> ok = ::SNLS_LUP_DecomposeDenseV<n>(a, piv, rd, tol);
+   if (snls::any(ok)) { ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, x, b); }
+   return ok;
 }
 
 template<int n> // size of the system (NxN)
@@ -283,12 +334,9 @@ int SNLS_LUP_Solve
 {
    // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDense.
    int err = 0;
-   int piv[n+1];
-   double rd[n];
    if (x && b && (n>0))
    {
-      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, rd, tol);
-      if (!err) { ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, x, b); }
+      err = ::SNLS_LUP_SolveV<n>(a, x, b, tol) ? 0 : -1;
    }
    return(err);
 }
@@ -297,6 +345,32 @@ int SNLS_LUP_Solve
 // NOTES :
 //	() xb is stored with entries in a given RHS indexing fastest
 // 	() on entry xb is rhs vectors, on exit it is solutions
+template<int n, class R> // size of the system (NxN)
+__snls_hdev__ 
+snls::mask_t<R> SNLS_LUP_SolveXV
+(
+   R* const a    ,     ///< NxN source matrix, dense, row-major, modified on output
+   R* const xb   ,     ///< rhs and solution vectors  (nRHS x N)
+   int      nRHS ,
+   double   tol=1e-50  ///< error tolerance for degeneracy test
+)
+{
+   R                wrk[n  ];   // local workspace
+   snls::index_t<R> piv[n+1];   // local pivot vector
+   R                rd [n  ];   // reciprocals of the U diagonal
+   const snls::mask_t<R> ok = ::SNLS_LUP_DecomposeDenseV<n>(a, piv, rd, tol);
+   if (snls::any(ok)) {
+      for (int iRHS=0; iRHS<nRHS; ++iRHS) {
+         R* xThis = &(xb[iRHS*n]);
+         for (int iX=0; iX<n; ++iX) {
+            wrk[iX] = xThis[iX];
+         }
+         ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, xThis, wrk);
+      }
+   }
+   return ok;
+}
+
 template<int n> // size of the system (NxN)
 __snls_hdev__ 
 int SNLS_LUP_SolveX
@@ -308,22 +382,10 @@ int SNLS_LUP_SolveX
 )
 {
    // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDense.
-   int      err = 0;    // default error return
-   double   wrk[n  ];   // local workspace
-   int      piv[n+1];   // local pivot vector
-   double   rd [n  ];   // reciprocals of the U diagonal
+   int err = 0;
    if (xb && (n>0))
    {
-      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, rd, tol);
-      if (!err) {
-         for (int iRHS=0; iRHS<nRHS; ++iRHS) {
-            double* xThis = &(xb[iRHS*n]);
-            for (int iX=0; iX<n; ++iX) {
-               wrk[iX] = xThis[iX];
-            }
-            ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, xThis, wrk);
-         }
-      }
+      err = ::SNLS_LUP_SolveXV<n>(a, xb, nRHS, tol) ? 0 : -1;
    }
    return(err);
 }

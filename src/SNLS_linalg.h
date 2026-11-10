@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include "SNLS_base.h"
+#include "SNLS_value_type.h"
 
 #ifdef __snls_host_only__
 #include <stdlib.h>
@@ -20,12 +21,12 @@ namespace linalg {
 
 /// Dot product of two vectors
 /// v1 and v2 both have lengths ndim
-template <int ndim>
+template <int ndim, class R>
 __snls_hdev__
-inline double dotProd(const double* const v1,
-                      const double* const v2)
+inline R dotProd(const R* const v1,
+                 const R* const v2)
 {
-    double prod = 0.0;
+    R prod = 0.0;
     for (int iN = 0; iN < ndim; ++iN) {
         prod += v1[iN] * v2[iN];
     }
@@ -35,9 +36,9 @@ inline double dotProd(const double* const v1,
 // Might want a stable norm eventually
 /// Takes the L2 norm of a vector
 /// where vec has length ndim
-template<int ndim>
+template<int ndim, class R>
 __snls_hdev__
-inline double norm(const double* const vec)
+inline R norm(const R* const vec)
 {
     return sqrt(dotProd<ndim>(vec, vec));
 }
@@ -117,11 +118,11 @@ inline void outerProdAddScale(const double* const vec1,
 /// M has dimensions ndim x mdim
 /// a has dimensions mdim
 /// p has dimensions ndim
-template <int ndim, int mdim>
+template <int ndim, int mdim, class R>
 __snls_hdev__
-inline void matVecMult(const double* const M,
-                        const double* const a,
-                        double* const p)
+inline void matVecMult(const R* const M,
+                        const R* const a,
+                        R* const p)
 {
     for (int iN = 0; iN < ndim; ++iN) {
         p[iN] = 0.0;
@@ -135,11 +136,11 @@ inline void matVecMult(const double* const M,
 /// M has dimensions ndim x mdim
 /// a has dimensions ndim
 /// p has dimensions mdim
-template <int ndim, int mdim>
+template <int ndim, int mdim, class R>
 __snls_hdev__
-inline void matTVecMult(const double* const M,
-                        const double* const a,
-                        double* const p)
+inline void matTVecMult(const R* const M,
+                        const R* const a,
+                        R* const p)
 {
     for (int iM = 0; iM < mdim; ++iM) {
         p[iM] = 0.0;

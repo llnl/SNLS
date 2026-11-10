@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SNLS_base.h"
+#include "SNLS_value_type.h"
 
 #include <stdlib.h>
 #include <iostream>
@@ -49,16 +50,27 @@ public:
     *
     * Ported from ExaConstit's trust-region solver (TrDeltaControl::UpdateDelta).
     */
+   /// Value-type form of decrDeltaPastFullStep for the points in m (see
+   /// SNLS_value_type.h); returns the points that stayed above deltaMin.
+   template<class R>
+   __snls_hdev__
+   snls::mask_t<R> decrDeltaPastFullStepV(const snls::mask_t<R>& m, void* strm, R& delta, const R& normfull,
+                                          const snls::mask_t<R>& took_full) const
+   {
+      snls::mask_t<R> success = snls::all_lanes<R>();
+      snls::mask_t<R> loop = m && took_full;
+      while (true) {
+         loop = loop && success && (delta >= normfull);
+         if (!snls::any(loop)) { break; }
+         success = snls::merge_mask(loop, this->decrDeltaV<R>(loop, strm, delta, normfull, took_full), success);
+      }
+      return success;
+   }
+
    __snls_hdev__
    bool decrDeltaPastFullStep(void* strm, double& delta, double normfull, bool took_full) const
    {
-      bool success = true;
-      if (took_full) {
-         while (success && (delta >= normfull)) {
-            success = this->decrDelta(strm, delta, normfull, took_full);
-         }
-      }
-      return success;
+      return decrDeltaPastFullStepV<double>(true, strm, delta, normfull, took_full);
    }
 
    __snls_hdev__
@@ -97,59 +109,155 @@ public:
 
    __snls_hdev__ double getDeltaInit() const { return _deltaInit;} ;
 
+   /// Value-type form of decrDelta for the points in m; returns the points
+   /// that stayed above deltaMin (points outside m count as successful).
+   template<class R>
+   __snls_hdev__
+   snls::mask_t<R> decrDeltaV(const snls::mask_t<R>& m, [[maybe_unused]] void *strm, R &delta, const R& normfull,
+                              const snls::mask_t<R>& took_full) const
+   {
+      using snls::any; using snls::set_where;
+      const auto full = m && took_full;
+      if ( any(full) )
+      {
+         R tempa = delta    * _xiDecDelta ;
+         R tempb = normfull * _xiDecDelta ;
+         set_where(full, delta, R(sqrt( tempa*tempb )));
+      }
+      const auto part = m && !took_full;
+      if ( any(part) )
+         set_where(part, delta, R(delta * _xiDecDelta));
+
+      const auto low = m && (delta < _deltaMin);
+      if ( any(low) )
+      {
+         set_where(low, delta, R(_deltaMin));
+#ifdef __snls_host_only__
+         if constexpr (snls::lanes_of<R>() == 1) {
+            if (strm) { *((std::ostream *) strm) << "delta now at min " << delta << std::endl ; }
+         }
+#endif
+      }
+#ifdef __snls_host_only__
+      else if constexpr (snls::lanes_of<R>() == 1) {
+         if (strm) { *((std::ostream *) strm) << "decr delta to " << delta << std::endl ; }
+      }
+#endif
+      return !low;
+   }
+
    __snls_hdev__   
    bool decrDelta([[maybe_unused]] void *strm, double &delta, double normfull, bool took_full) const
    {
-      bool success = true ;
-      
-      if ( took_full ) 
+      return decrDeltaV<double>(true, strm, delta, normfull, took_full);
+   }
+
+   /// Value-type form of incrDelta for the points in m
+   template<class R>
+   __snls_hdev__
+   void incrDeltaV(const snls::mask_t<R>& m, [[maybe_unused]] void* strm, R &delta) const
+   {
+      using snls::any; using snls::set_where;
+      set_where(m, delta, R(delta * _xiIncDelta));
+      const auto high = m && (delta > _deltaMax);
+      if ( any(high) )
       {
-         double tempa = delta    * _xiDecDelta ;
-         double tempb = normfull * _xiDecDelta ;
-         delta = sqrt( tempa*tempb ) ;
-      }
-      else 
-         delta *= _xiDecDelta ;
-
-      if ( delta < _deltaMin ) 
-      {
-         delta = _deltaMin ;
-
+         set_where(high, delta, R(_deltaMax));
 #ifdef __snls_host_only__
-         if (strm) { *((std::ostream *) strm) << "delta now at min " << delta << std::endl ; }
+         if constexpr (snls::lanes_of<R>() == 1) {
+            if (strm) { *((std::ostream *) strm) << "delta now at max " << delta << std::endl ; }
+         }
 #endif
-
-         success = false ;
       }
-
 #ifdef __snls_host_only__
-      else 
-         if (strm) { *((std::ostream *) strm) << "decr delta to " << delta << std::endl ; }
+      else if constexpr (snls::lanes_of<R>() == 1) {
+         if (strm) { *((std::ostream *) strm) << "incr delta to "    << delta << std::endl ; }
+      }
 #endif
-
-      return success;
    }
 
    __snls_hdev__
    void incrDelta([[maybe_unused]] void* strm, double  &delta) const
    {
-      delta *= _xiIncDelta;
-
-      if ( delta > _deltaMax ) 
-      {
-         delta = _deltaMax ;
-
-#ifdef __snls_host_only__
-         if (strm) { *((std::ostream *) strm) << "delta now at max " << delta << std::endl ; }
-#endif
-      }
-#ifdef __snls_host_only__
-      else 
-         if (strm) { *((std::ostream *) strm) << "incr delta to "    << delta << std::endl ; }
-#endif
+      incrDeltaV<double>(true, strm, delta);
    }
 
-   
+   /// Value-type form of updateDelta for the points in m: the trust-region
+   /// update from the actual and predicted residual change. Returns the
+   /// points whose update succeeded (points outside m count as successful);
+   /// reject and rho change only for the points in m.
+   template<class R>
+   __snls_hdev__ snls::mask_t<R> updateDeltaV
+   (
+      const snls::mask_t<R>& m ,
+      void    * strm      ,
+      R       & delta     ,
+      const R & res       ,
+      const R & res_0     ,
+      const R & pred_resid,
+      snls::mask_t<R> & reject    , // reject_prev
+      const snls::mask_t<R>& took_full , // use_nr
+      const R & normfull  , // nr2norm
+      R       & rho       ) const
+   {
+      using snls::any; using snls::select; using snls::set_where; using snls::merge_mask;
+      snls::mask_t<R> success = snls::all_lanes<R>();
+      const R actual_change = res - res_0;
+      const R pred_change   = pred_resid - res_0;
+
+      const auto zeroPred = m && (pred_change == 0e0);
+      if ( any(zeroPred) )
+      {
+         const auto atMax = zeroPred && (delta >= _deltaMax);
+         if ( any(atMax) ) {
+#ifdef __snls_host_only__
+            if constexpr (snls::lanes_of<R>() == 1) {
+               if (strm) { *((std::ostream *) strm) << "predicted change is zero and delta at max" << std::endl; }
+            }
+#endif
+            success = success && !atMax ;
+         }
+         const auto force = zeroPred && !atMax;
+         if ( any(force) ) {
+#ifdef __snls_host_only__
+            if constexpr (snls::lanes_of<R>() == 1) {
+               if (strm) { *((std::ostream *) strm) << "predicted change is zero, forcing delta larger" << std::endl; }
+            }
+#endif
+            set_where(force, delta, R(fmin( delta * _xiForcedIncDelta, R(_deltaMax) )));
+         }
+      }
+      const auto nonzeroPred = m && !(pred_change == 0e0);
+      if ( any(nonzeroPred) )
+      {
+         set_where(nonzeroPred, rho, R(actual_change / select(nonzeroPred, pred_change, R(1.0))));
+#ifdef __snls_host_only__
+         if constexpr (snls::lanes_of<R>() == 1) {
+            if (strm) { *((std::ostream *) strm) << "rho = " << rho << std::endl; }
+         }
+#endif
+         const auto good = nonzeroPred && ( rho > _xiLG ) &&
+                           ( actual_change < 0e0 ) &&
+                           ( rho < _xiUG );
+         const auto incr = good && !took_full;
+         if ( any(incr) ) {
+            this->incrDeltaV<R>(incr, strm, delta);
+         }
+         const auto decr = nonzeroPred && !good && ( ( rho < _xiLO ) ||
+                                                     ( rho > _xiUO ) );
+         if ( any(decr) )
+         { 
+            success = merge_mask(decr, this->decrDeltaV<R>(decr, strm, delta, normfull, took_full), success);
+         }
+      } // pred_change == 0
+
+      // reject the step when the residual increased
+      const snls::mask_t<R> increased = _rejectResIncrease ? snls::mask_t<R>( actual_change > 0e0 ) : snls::no_lanes<R>();
+      reject = merge_mask(m, increased, reject);
+
+      return success;
+   }
+
    __snls_hdev__ bool updateDelta
    (
       void    * strm      ,
@@ -162,76 +270,7 @@ public:
       double    normfull  , // nr2norm
       double  & rho       ) const
    {
-      bool  success       = true;
-      double actual_change = res - res_0;
-      double pred_change   = pred_resid - res_0;
-
-      if ( pred_change == 0e0 ) 
-      {
-         if ( delta >= _deltaMax ) {
-            // things are going badly enough that the solver should probably stop
-#ifdef __snls_host_only__
-            if (strm) { *((std::ostream *) strm) << "predicted change is zero and delta at max" << std::endl; }
-#endif
-            success = false ;
-         }
-         else {
-#ifdef __snls_host_only__
-            if (strm) { *((std::ostream *) strm) << "predicted change is zero, forcing delta larger" << std::endl; }
-#endif
-            delta = fmin( delta * _xiForcedIncDelta, _deltaMax );
-            // ierr = IERR_UPD_DELTA_PRZ_p; // do not report this as a failure
-         }
-      }
-      else 
-      {
-         rho = actual_change / pred_change;
-#ifdef __snls_host_only__
-         if (strm) { *((std::ostream *) strm) << "rho = " << rho << std::endl; }
-#endif
-         if ( ( rho > _xiLG ) &&
-            ( actual_change < 0e0 ) &&
-            ( rho < _xiUG ) ) {
-            if ( ! took_full ) {
-               // increase delta
-               this->incrDelta(strm, delta);
-            }
-            // instead of truncating, just do not increase, as 
-            // truncating can cause trouble
-            // else { 
-            // 
-            //    double temp = delta;
-            //    double temp_b = normfull * _xiIncDelta;
-            //    if (temp_b < delta) {
-            //       delta = temp_b;
-#ifdef __snls_host_only__
-            //       if ( _os != NULL ) {
-            //          _os << "took full step, delta truncated from " << temp << " to " << delta << std::endl;
-            //       }
-#endif
-            //    }
-            // }
-         }
-         else if ( ( rho < _xiLO ) ||
-                  ( rho > _xiUO ) ) 
-         { 
-            // decrease delta
-            success = this->decrDelta(strm, delta, normfull, took_full);
-         }
-      } // pred_change == 0
-      
-      reject = false;
-
-      // do not make this >= , may have res and res_0 both zero and that is ok
-      if ( ( actual_change > 0e0 ) && 
-         ( _rejectResIncrease ) ) 
-      { 
-         // residual increasing, need to reject solution
-         // have already decreased delta (rho < 0)
-         reject = true;
-      }
-
-      return success;
+      return updateDeltaV<double>(true, strm, delta, res, res_0, pred_resid, reject, took_full, normfull, rho);
    }
 
    __snls_hdev__ bool updateDelta
@@ -246,76 +285,8 @@ public:
       double    normfull   // nr2norm
       ) const
    {
-      bool  success       = true;
-      double actual_change = res - res_0;
-      double pred_change   = pred_resid - res_0;
-
-      if ( pred_change == 0e0 ) 
-      {
-         if ( delta >= _deltaMax ) {
-            // things are going badly enough that the solver should probably stop
-#ifdef __snls_host_only__
-            if (strm) { *((std::ostream *) strm) << "predicted change is zero and delta at max" << std::endl; }
-#endif
-            success = false ;
-         }
-         else {
-#ifdef __snls_host_only__
-            if (strm) { *((std::ostream *) strm) << "predicted change is zero, forcing delta larger" << std::endl; }
-#endif
-            delta = fmin( delta * _xiForcedIncDelta, _deltaMax );
-            // ierr = IERR_UPD_DELTA_PRZ_p; // do not report this as a failure
-         }
-      }
-      else 
-      {
-         double rho = actual_change / pred_change;
-#ifdef __snls_host_only__
-         if (strm) { *((std::ostream *) strm) << "rho = " << rho << std::endl; }
-#endif
-         if ( ( rho > _xiLG ) &&
-            ( actual_change < 0e0 ) &&
-            ( rho < _xiUG ) ) {
-            if ( ! took_full ) {
-               // increase delta
-               this->incrDelta(strm, delta);
-            }
-            // instead of truncating, just do not increase, as 
-            // truncating can cause trouble
-            // else { 
-            // 
-            //    double temp = delta;
-            //    double temp_b = normfull * _xiIncDelta;
-            //    if (temp_b < delta) {
-            //       delta = temp_b;
-#ifdef __snls_host_only__
-            //       if ( _os != NULL ) {
-            //          _os << "took full step, delta truncated from " << temp << " to " << delta << std::endl;
-            //       }
-#endif
-            //    }
-            // }
-         }
-         else if ( ( rho < _xiLO ) ||
-                  ( rho > _xiUO ) ) 
-         { 
-            // decrease delta
-            success = this->decrDelta(strm, delta, normfull, took_full);
-         }
-      } // pred_change == 0
-      
-      reject = false;
-
-      // do not make this >= , may have res and res_0 both zero and that is ok
-      if ( ( actual_change > 0e0 ) && 
-         ( _rejectResIncrease ) ) 
-      { 
-         // residual increasing, need to reject solution
-         // have already decreased delta (rho < 0)
-         reject = true;
-      }
-
-      return success;
+      double rho = 0.0;
+      return updateDeltaV<double>(true, strm, delta, res, res_0, pred_resid, reject, took_full, normfull, rho);
    }
 
 

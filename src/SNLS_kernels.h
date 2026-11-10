@@ -94,6 +94,119 @@ struct has_valid_computeFJ_lamb <
    >
 >: std::true_type { static constexpr bool value = true;};
 
+/// Value-type form of the dogleg step (see SNLS_value_type.h): x moves by
+/// delx for the points in active; use_nr, delx and pred_resid are set for
+/// them. For one point (double) these are the original operations.
+template<int nDim, class R>
+__snls_hdev__
+inline
+void doglegV(const snls::mask_t<R>& active,
+             const R& delta,
+             const R& res_0,
+             const R& nr_norm,
+             const R& Jg_2,
+             const R* const grad,
+             const R* const nrStep,
+             R* const delx,
+             R* const x,
+             R &pred_resid,
+             snls::mask_t<R> &use_nr,
+#ifdef __snls_host_only__
+            std::ostream* _os
+#else
+            [[maybe_unused]] char* _os
+#endif
+            ) {
+   using snls::any; using snls::select; using snls::set_where;
+   use_nr = ( nr_norm <= delta );
+   const auto newton = active && use_nr;
+   if ( any(newton) ) {
+      // the Newton step is inside the trust region
+      for (int iX = 0; iX < nDim; ++iX) {
+         set_where(newton, delx[iX], nrStep[iX]);
+      }
+      set_where(newton, pred_resid, R(0e0));
+#ifdef __snls_host_only__
+      if constexpr (snls::lanes_of<R>() == 1) {
+         if ( _os != nullptr ) {
+            *_os << "trying newton step" << std::endl ;
+         }
+      }
+#endif
+   }
+   const auto other = active && !use_nr;
+   if ( any(other) ) {
+      // step along the steepest descent direction (first leg) or between
+      // the Cauchy point and the Newton step (second leg)
+      const R norm2_grad = snls::linalg::dotProd<nDim>(grad, grad);
+      const R norm_grad = sqrt( norm2_grad );
+      const auto jg_pos = ( Jg_2 > 0.0 );
+      const auto ng_pos = ( norm_grad > 0.0 );
+      const R alpha = select(jg_pos, R(norm2_grad / select(jg_pos, Jg_2, R(1.0))), R(1.0));
+      const R norm_grad_inv = select(ng_pos, R(1.0 / select(ng_pos, norm_grad, R(1.0))), R(1.0));
+      const R norm_s_sd_opt = alpha * norm_grad;
+
+      const auto leg1 = other && ( norm_s_sd_opt >= delta );
+      if ( any(leg1) ) {
+         // use step along steapest descent direction
+         {
+            const R factor = -delta * norm_grad_inv;
+            for (int iX = 0; iX < nDim; ++iX) {
+               set_where(leg1, delx[iX], R(factor * grad[iX]));
+            }
+         }
+         {
+            const R val = -(delta * norm_grad) + 0.5 * delta * delta * Jg_2 * (norm_grad_inv * norm_grad_inv);
+            set_where(leg1, pred_resid, R(sqrt(fmax(2.0 * val + res_0 * res_0, R(0.0)))));
+         }
+#ifdef __snls_host_only__
+         if constexpr (snls::lanes_of<R>() == 1) {
+            if ( _os != nullptr ) {
+               *_os << "trying step along first leg" << std::endl ;
+            }
+         }
+#endif
+      }
+      const auto leg2 = other && !( norm_s_sd_opt >= delta );
+      if ( any(leg2) ) {
+         R beta;
+         {
+            R qb = 0.0;
+            R qa = 0.0;
+            for (int iX = 0; iX < nDim; ++iX) {
+               R p_iX = nrStep[iX] + alpha * grad[iX];
+               qa += p_iX * p_iX;
+               qb += p_iX * grad[iX];
+            }
+            // Previously had qb = -qb but that's equal to the below
+            qb *= alpha;
+            const R qc = norm_s_sd_opt * norm_s_sd_opt - delta * delta;
+            beta = (qb + sqrt(qb * qb - qa * qc)) / qa;
+         }
+         beta = fmax(R(0.0), fmin(R(1.0), beta)) ;
+         {
+            const R omb  = 1.0 - beta;
+            const R omba = omb * alpha;
+            for (int iX = 0; iX < nDim; ++iX) {
+               set_where(leg2, delx[iX], R(beta * nrStep[iX] - omba * grad[iX]));
+            }
+            const R res_cauchy = select(jg_pos, R(sqrt(fmax(res_0 * res_0 - alpha * norm2_grad, R(0.0)))), res_0);
+            set_where(leg2, pred_resid, R(omb * res_cauchy));
+         }
+#ifdef __snls_host_only__
+         if constexpr (snls::lanes_of<R>() == 1) {
+            if ( _os != nullptr ) {
+               *_os << "trying step along second leg" << std::endl ;
+            }
+         }
+#endif
+      }
+   }
+   for (int iX = 0; iX < nDim; iX++) {
+      set_where(active, x[iX], R(x[iX] + delx[iX]));
+   }
+}
+
 template<int nDim>
 __snls_hdev__
 inline
@@ -107,119 +220,13 @@ void dogleg(const double delta,
             double* const x,
             double &pred_resid,
             bool &use_nr,
-            #ifdef __snls_host_only__
+#ifdef __snls_host_only__
             std::ostream* _os
-            #else
-            [[maybe_unused]]
-            char* _os // do not use
-            #endif
+#else
+            [[maybe_unused]] char* _os
+#endif
             ) {
-
-   // No need to do any other calculations if this condition is true
-   if ( nr_norm <= delta ) {
-      // use Newton step
-      use_nr = true ;
-
-      for (int iX = 0; iX < nDim; ++iX) {
-         delx[iX] = nrStep[iX] ;
-      }
-      pred_resid = 0e0 ;
-
-#ifdef __snls_host_only__
-      if ( _os != nullptr ) {
-         *_os << "trying newton step" << std::endl ;
-      }
-#endif
-   }
-   // Find Cauchy point
-   else {
-      // If we didn't reject things this is the only thing that needs to be updated
-      // everything else we should have the info to recompute
-      // The nice thing about recomputing is that we can actually define the variables as const
-      // to help the compiler out.
-
-      const double norm2_grad = snls::linalg::dotProd<nDim>(grad, grad);
-      const double norm_grad = sqrt( norm2_grad );
-
-      const double alpha = (Jg_2 > 0.0) ? (norm2_grad / Jg_2) : 1.0;
-      const double norm_grad_inv = (norm_grad > 0.0) ? (1.0 / norm_grad) : 1.0;
-      const double norm_s_sd_opt = alpha * norm_grad;
-
-      // step along the dogleg path
-      if ( norm_s_sd_opt >= delta ) {
-
-         // use step along steapest descent direction
-         {
-            const double factor = -delta * norm_grad_inv;
-            for (int iX = 0; iX < nDim; ++iX) {
-               delx[iX] = factor * grad[iX] ;
-            }
-         }
-
-         {
-            const double val = -(delta * norm_grad) + 0.5 * delta * delta * Jg_2 * (norm_grad_inv * norm_grad_inv);
-            pred_resid = sqrt(fmax(2.0 * val + res_0 * res_0, 0.0));
-         }
-
-#ifdef __snls_host_only__
-         if ( _os != nullptr ) {
-            *_os << "trying step along first leg" << std::endl ;
-         }
-#endif
-
-      }
-      else{
-
-         double beta;
-         // Scoping this set of calculations
-         {
-            double qb = 0.0;
-            double qa = 0.0;
-            for (int iX = 0; iX < nDim; ++iX) {
-               double p_iX = nrStep[iX] + alpha * grad[iX];
-               qa += p_iX * p_iX;
-               qb += p_iX * grad[iX];
-            }
-            // Previously qb = (-p^t g / ||g||) * alpha * ||g|| * 2.0
-            // However, we can see that this simplifies a bit and also with the beta term
-            // down below we there's a common factor of 2.0 that we can eliminate from everything
-            qb *= alpha;
-            // qc and beta depend on delta
-            //
-            const double qc = norm_s_sd_opt * norm_s_sd_opt - delta * delta;
-            beta = (qb + sqrt(qb * qb - qa * qc)) / qa;
-         }
-#if defined(SNLS_DEBUG) && defined(SNLS_EXTRA_DEBUG_CHECKS)
-         if ( beta > 1.0 || beta < 0.0 ) {
-            SNLS_FAIL(__func__, "beta not in [0,1]") ;
-         }
-#endif
-         beta = fmax(0.0, fmin(1.0, beta)) ; // to deal with any roundoff
-
-         // delx[iX] = alpha*ngrad[iX] + beta*p[iX] = beta*nrStep[iX] - (1.0-beta)*alpha*grad[iX]
-         //
-         {
-            const double omb  = 1.0 - beta;
-            const double omba = omb * alpha;
-            for (int iX = 0; iX < nDim; ++iX) {
-               delx[iX] = beta * nrStep[iX] - omba * grad[iX];
-            }
-            const double res_cauchy = (Jg_2 > 0.0) ? (sqrt(fmax(res_0 * res_0 - alpha * norm2_grad, 0.0))) : res_0;
-            pred_resid = omb * res_cauchy;
-         }
-
-#ifdef __snls_host_only__
-         if ( _os != nullptr ) {
-            *_os << "trying step along second leg" << std::endl ;
-         }
-#endif
-      } // if norm_s_sd_opt >= delta
-   } // use_nr
-
-   // update x here to keep in line with batch version
-   for (int iX = 0; iX < nDim; iX++) {
-      x[iX] += delx[iX];
-   }
+   doglegV<nDim, double>(true, delta, res_0, nr_norm, Jg_2, grad, nrStep, delx, x, pred_resid, use_nr, _os);
 }// end non-batch dogleg
 
 // Add a simple swap function for our swapping values
@@ -230,6 +237,91 @@ __snls_hdev__
 inline
 void snls_swap(T& v1, T& v2) {
    const T v3(v1); v1 = v2; v2 = v3;
+}
+
+/// IdenticalRetry: true for solvers whose retry after a rejection reuses the
+/// same Newton step (SNLSTrDlDenseG). Then a rejected full Newton step is
+/// followed by enough delta decreases that the retry actually differs (see
+/// TrDeltaControl::decrDeltaPastFullStep). False keeps the original
+/// behavior, which SNLSHybrdTrDLDenseG needs.
+/// Value-type form of updateDelta for the points in m (see
+/// SNLS_value_type.h): converged and failed (deltaFailure) are set for the
+/// points that converge or fail here; for one point (double) these are the
+/// original operations.
+template<int nDim, bool IdenticalRetry, class R>
+__snls_hdev__
+inline
+void updateDeltaV(const snls::mask_t<R>& m,
+                  const TrDeltaControl* const deltaControl,
+                  const R* const residual,
+                  const R& res_0,
+                  const R& pred_resid,
+                  const R& nr_norm,
+                  const double tolerance,
+                  const snls::mask_t<R>& use_nr,
+                  const snls::mask_t<R>& rjSuccess,
+                  R& delta,
+                  R& res,
+                  R& rhoLast,
+                  snls::mask_t<R>& reject_prev,
+                  snls::mask_t<R>& converged,
+                  snls::mask_t<R>& failed,
+#ifdef __snls_host_only__
+                 std::ostream* os
+#else
+                 char* os
+#endif
+                  )
+{
+   using snls::any; using snls::set_where; using snls::merge_mask;
+   const auto evalFailed = m && !rjSuccess;
+   if ( any(evalFailed) ) {
+      // the evaluation failed: decrease delta and retry
+      auto deltaSuccess = deltaControl->decrDeltaV<R>(evalFailed, os, delta, nr_norm, use_nr );
+      if constexpr (IdenticalRetry) {
+         const auto again = evalFailed && deltaSuccess;
+         if ( any(again) ) {
+            deltaSuccess = merge_mask(again, deltaControl->decrDeltaPastFullStepV<R>(again, os, delta, nr_norm, use_nr), deltaSuccess);
+         }
+      }
+      failed = failed || (evalFailed && !deltaSuccess);
+      reject_prev = reject_prev || (evalFailed && deltaSuccess);
+   }
+   const auto evalOk = m && rjSuccess;
+   if ( any(evalOk) ) {
+      set_where(evalOk, res, R(snls::linalg::norm<nDim>(residual)));
+#ifdef __snls_host_only__
+      if constexpr (snls::lanes_of<R>() == 1) {
+         if ( os != nullptr ) {
+            *os << "res = " << res << std::endl ;
+         }
+      }
+#endif
+      // could also check other things here, e.g. the gradient
+      const auto conv = evalOk && ( res < tolerance );
+      if ( any(conv) ) {
+#ifdef __snls_host_only__
+         if constexpr (snls::lanes_of<R>() == 1) {
+            if ( os != nullptr ) {
+               *os << "converged" << std::endl ;
+            }
+         }
+#endif
+         converged = converged || conv;
+      }
+      const auto upd = evalOk && !conv;
+      if ( any(upd) ) {
+         auto deltaSuccess = deltaControl->updateDeltaV<R>(upd, os, delta, res, res_0, pred_resid,
+                                                           reject_prev, use_nr, nr_norm, rhoLast) ;
+         if constexpr (IdenticalRetry) {
+            const auto again = upd && deltaSuccess && reject_prev;
+            if ( any(again) ) {
+               deltaSuccess = merge_mask(again, deltaControl->decrDeltaPastFullStepV<R>(again, os, delta, nr_norm, use_nr), deltaSuccess);
+            }
+         }
+         failed = failed || (upd && !deltaSuccess);
+      }
+   }
 }
 
 /// IdenticalRetry: true for solvers whose retry after a rejection reuses the
@@ -256,67 +348,15 @@ void updateDelta(const TrDeltaControl* const deltaControl,
 #ifdef __snls_host_only__
                  std::ostream* os
 #else
-                 char* os // do not use
+                 char* os
 #endif
-                 ) 
+                 )
 {
-
-   if ( !(rjSuccess) ) {
-      // got an error doing the evaluation
-      // try to cut back step size and go again
-      bool deltaSuccess = deltaControl->decrDelta(os, delta, nr_norm, use_nr );
-      // The retry must differ from the failed full Newton step.
-      if constexpr (IdenticalRetry) {
-         if ( deltaSuccess ) {
-            deltaSuccess = deltaControl->decrDeltaPastFullStep(os, delta, nr_norm, use_nr);
-         }
-      }
-      if ( ! deltaSuccess ) {
-         status = deltaFailure ;
-         return; // while ( _nIters < _maxIter )
-      }
-      reject_prev = true;
-   }
-   else {
-      res = snls::linalg::norm<nDim>(residual);
-#ifdef __snls_host_only__
-      if ( os != nullptr ) {
-         *os << "res = " << res << std::endl ;
-      }
-#endif
-
-      // allow to exit now, may have forced one iteration anyway, in which
-      // case the delta update can do funny things if the residual was
-      // already very small
-
-      if ( res < tolerance ) {
-#ifdef __snls_host_only__
-         if ( os != nullptr ) {
-            *os << "converged" << std::endl ;
-         }
-#endif
-         status = converged ;
-         return; // while ( _nIters < _maxIter )
-      }
-
-      {
-         bool deltaSuccess = deltaControl->updateDelta(os,
-                                                      delta, res, res_0, pred_resid,
-                                                      reject_prev, use_nr, nr_norm, rhoLast) ;
-         // A rejected full Newton step must not be retried unchanged.
-         if constexpr (IdenticalRetry) {
-            if ( deltaSuccess && reject_prev ) {
-               deltaSuccess = deltaControl->decrDeltaPastFullStep(os, delta, nr_norm, use_nr);
-            }
-         }
-         if ( ! deltaSuccess ) {
-            status = deltaFailure ;
-            return; // while ( _nIters < _maxIter ) 
-         }
-      }
-      // Could also potentially include the reject previous portion in here as well
-      // if we want to keep this similar to the batch version of things
-   }
+   bool isConverged = false, isFailed = false;
+   updateDeltaV<nDim, IdenticalRetry, double>(true, deltaControl, residual, res_0, pred_resid, nr_norm, tolerance,
+                                              use_nr, rjSuccess, delta, res, rhoLast, reject_prev, isConverged, isFailed, os);
+   if ( isFailed ) { status = SNLSStatus_t::deltaFailure; }
+   else if ( isConverged ) { status = SNLSStatus_t::converged; }
 } // end update delta
 
 } // end snls namespace

@@ -15,6 +15,8 @@ set(SNLS_HEADERS
     SNLS_memory_manager.h
     SNLS_qr_solve.h
     SNLS_linalg.h
+    SNLS_value_type.h
+    SNLS_TrDLDenseG_Lanes.h
     SNLS_kernels.h
     SNLS_kernels_batch.h)
 

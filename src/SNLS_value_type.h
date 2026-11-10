@@ -1,0 +1,90 @@
+#pragma once
+/**
+ * @file SNLS_value_type.h
+ * @brief Value-type layer: lets the same code run on one point (double) or
+ * on a pack of points processed in lockstep (a SIMD vector type).
+ *
+ * Code templated on a value type R uses these instead of control flow on
+ * per-point values:
+ * - comparisons on R give a mask_t<R> (bool for double);
+ * - select(m, a, b) picks a where m is set, b elsewhere;
+ * - any(m) / all(m) reduce a mask (identity for bool).
+ *
+ * A per-point branch is written as
+ *
+ *     const auto m = (x > y);
+ *     if (any(m)) { ... set_where(m, result, value); ... }
+ *
+ * For double this is exactly the original `if (x > y) { result = value; }`:
+ * the same operations run, so the scalar code (CPU and GPU) is unchanged.
+ * For a pack the branch runs when any lane needs it and only those lanes
+ * take its results.
+ *
+ * Only double is defined here. A pack type is added by specializing
+ * value_traits and mask_traits before the templates are instantiated with
+ * it (ExaCMech's CPU SIMD experiment does this for
+ * std::experimental::native_simd<double>).
+ */
+
+#include "SNLS_gpu_portability.h"
+
+namespace snls {
+
+/// Per-value-type operations; the primary template is the scalar case.
+template<class R>
+struct value_traits {
+   using mask = bool;
+   /// index type for per-point integer data (pivot rows)
+   using index = int;
+   static constexpr int lanes = 1;
+   __snls_hdev__ static inline R select(bool m, const R& a, const R& b) { return m ? a : b; }
+   __snls_hdev__ static inline double get(const R& v, int) { return v; }
+   __snls_hdev__ static inline void set(R& v, int, double x) { v = x; }
+   /// b[i] where i is a per-point index
+   __snls_hdev__ static inline R gather(const R* const b, const index& i) { return b[i]; }
+};
+
+/// Per-mask-type operations; the primary template is bool.
+template<class M>
+struct mask_traits {
+   __snls_hdev__ static inline bool any(const M& m) { return m; }
+   __snls_hdev__ static inline bool all(const M& m) { return m; }
+   __snls_hdev__ static inline bool get(const M& m, int) { return m; }
+   __snls_hdev__ static inline void set(M& m, int, bool x) { m = x; }
+};
+
+template<class R> using mask_t = typename value_traits<R>::mask;
+template<class R> using index_t = typename value_traits<R>::index;
+/// number of points in one value of type R
+template<class R> constexpr int lanes_of() { return value_traits<R>::lanes; }
+
+template<class R>
+__snls_hdev__ inline R select(const mask_t<R>& m, const R& a, const R& b) { return value_traits<R>::select(m, a, b); }
+template<class M>
+__snls_hdev__ inline bool any(const M& m) { return mask_traits<M>::any(m); }
+template<class M>
+__snls_hdev__ inline bool all(const M& m) { return mask_traits<M>::all(m); }
+/// dst = src where m is set
+template<class R>
+__snls_hdev__ inline void set_where(const mask_t<R>& m, R& dst, const R& src) { dst = value_traits<R>::select(m, src, dst); }
+/// a where m is set, b elsewhere, for masks
+template<class M>
+__snls_hdev__ inline M merge_mask(const M& m, const M& a, const M& b) { return (m && a) || (!m && b); }
+/// a mask with every lane set (for double: true)
+template<class R>
+__snls_hdev__ inline mask_t<R> all_lanes() { const R z = 0.0; return z == z; }
+/// a mask with no lane set
+template<class R>
+__snls_hdev__ inline mask_t<R> no_lanes() { const R z = 0.0; return z != z; }
+
+/// lane l of v (as double), and setting it
+template<class R>
+__snls_hdev__ inline double lane(const R& v, int l) { return value_traits<R>::get(v, l); }
+template<class R>
+__snls_hdev__ inline void set_lane(R& v, int l, double x) { value_traits<R>::set(v, l, x); }
+template<class M>
+__snls_hdev__ inline bool mask_lane(const M& m, int l) { return mask_traits<M>::get(m, l); }
+template<class M>
+__snls_hdev__ inline void set_mask_lane(M& m, int l, bool x) { mask_traits<M>::set(m, l, x); }
+
+} // namespace snls
