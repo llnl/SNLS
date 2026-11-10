@@ -107,12 +107,17 @@ int SNLS_LUP_Decompose
             p[n]++; // update total pivot count (for determinant)
          }
    
+         // one reciprocal of the pivot per column, multiplied into each row
+         // (one FP64 division per column instead of one per row; same
+         // arithmetic as SNLS_LUP_DecomposeDense and the cooperative version)
+         const double rdi = 1.0 / a[i][i];
          for(int j=(i+1); (j<n); ++j)
          {
-            a[j][i] /= a[i][i];
+            const double l = a[j][i] * rdi;
+            a[j][i] = l;
    
             for(int k=(i+1); (k<n); ++k)
-               a[j][k] -= (a[j][i]*a[i][k]);
+               a[j][k] -= l*a[i][k];
          }
       }
    }
@@ -152,7 +157,7 @@ int SNLS_LUP_Solve
          for(int k=(i+1); (k<n); ++k)
             x[i] -= a[i][k]*x[k];
 
-         x[i] = x[i]/a[i][i];
+         x[i] = x[i] * (1.0 / a[i][i]);
       }
    }
 
@@ -172,8 +177,11 @@ int SNLS_LUP_Solve
  * Same algorithm and the same floating-point operations, in the same order,
  * as SNLS_LUP_Decompose(double**, ...) above, so the factors are bitwise
  * identical, but rows are swapped physically and the matrix is indexed
- * directly. The row-pointer version keeps an array of pointers on the stack
- * and turns every element access into a pointer load plus an indirect load.
+ * directly. All the LU versions in this file use one reciprocal of the pivot
+ * per column (multiplied into the multipliers and the back substitution)
+ * instead of a division per row. The row-pointer version keeps an array of
+ * pointers on the stack and turns every element access into a pointer load
+ * plus an indirect load.
  * On GPUs that keeps the matrix out of registers and makes the small
  * per-point Newton solves a significant part of a material kernel; the
  * direct-indexed version is noticeably faster there and no slower on CPUs.
@@ -182,6 +190,10 @@ int SNLS_LUP_Solve
  *                    (rows in pivoted order)
  * @param[out]    p   pivot vector (n+1): p[i] is the original row now in
  *                    row i; p[n] counts the row swaps
+ * @param[out]    rd  n reciprocals of the U diagonal, so the elimination
+ *                    and the substitutions multiply instead of divide
+ *                    (one FP64 division per column instead of one per
+ *                    row; divisions are slow on CPUs and GPUs alike)
  * @param[in]     tol pivot tolerance
  * @return 0 on success, -1 if a pivot is smaller than tol. Unlike the
  *         row-pointer version this does not print; callers report it.
@@ -193,6 +205,7 @@ int SNLS_LUP_DecomposeDense
 (
    double* const a  ,
    int*    const p  ,
+   double* const rd ,
    double        tol
 )
 {
@@ -217,10 +230,12 @@ int SNLS_LUP_DecomposeDense
          const int tmp = p[i]; p[i] = p[imax]; p[imax] = tmp;
          p[n]++;
       }
+      rd[i] = 1.0 / a[i * n + i];
       for (int j = i + 1; j < n; ++j) {
-         a[j * n + i] /= a[i * n + i];
+         const double l = a[j * n + i] * rd[i];
+         a[j * n + i] = l;
          for (int k = i + 1; k < n; ++k) {
-            a[j * n + k] -= (a[j * n + i] * a[i * n + k]);
+            a[j * n + k] -= l * a[i * n + k];
          }
       }
    }
@@ -228,8 +243,9 @@ int SNLS_LUP_DecomposeDense
 }
 
 /**
- * @brief Forward/back substitution with factors from SNLS_LUP_DecomposeDense.
- * Bitwise identical to SNLS_LUP_Solve(double**, ...) above. b must not alias x.
+ * @brief Forward/back substitution with factors from SNLS_LUP_DecomposeDense
+ * (a, p and the diagonal reciprocals rd). Bitwise identical to
+ * SNLS_LUP_Solve(double**, ...) above. b must not alias x.
  */
 template<int n>
 __snls_hdev__
@@ -238,17 +254,20 @@ void SNLS_LUP_SubstituteDense
 (
    const double* const a,
    const int*    const p,
+   const double* const rd,
          double* const x,
    const double* const b
 )
 {
    for (int i = 0; i < n; ++i) {
-      x[i] = b[p[i]];
-      for (int k = 0; k < i; ++k) { x[i] -= a[i * n + k] * x[k]; }
+      double s = b[p[i]];
+      for (int k = 0; k < i; ++k) { s -= a[i * n + k] * x[k]; }
+      x[i] = s;
    }
    for (int i = n - 1; i >= 0; i--) {
-      for (int k = i + 1; k < n; ++k) { x[i] -= a[i * n + k] * x[k]; }
-      x[i] = x[i] / a[i * n + i];
+      double s = x[i];
+      for (int k = i + 1; k < n; ++k) { s -= a[i * n + k] * x[k]; }
+      x[i] = s * rd[i];
    }
 }
 
@@ -262,14 +281,14 @@ int SNLS_LUP_Solve
          double        tol=1e-50   ///< error tolerance for degeneracy test
 )
 {
-   // Dense (row-pointer-free) path; bitwise identical to factoring with
-   // SNLS_LUP_Decompose(double**) and solving with SNLS_LUP_Solve(double**).
+   // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDense.
    int err = 0;
    int piv[n+1];
+   double rd[n];
    if (x && b && (n>0))
    {
-      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, tol);
-      if (!err) { ::SNLS_LUP_SubstituteDense<n>(a, piv, x, b); }
+      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, rd, tol);
+      if (!err) { ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, x, b); }
    }
    return(err);
 }
@@ -292,16 +311,17 @@ int SNLS_LUP_SolveX
    int      err = 0;    // default error return
    double   wrk[n  ];   // local workspace
    int      piv[n+1];   // local pivot vector
+   double   rd [n  ];   // reciprocals of the U diagonal
    if (xb && (n>0))
    {
-      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, tol);
+      err = ::SNLS_LUP_DecomposeDense<n>(a, piv, rd, tol);
       if (!err) {
          for (int iRHS=0; iRHS<nRHS; ++iRHS) {
             double* xThis = &(xb[iRHS*n]);
             for (int iX=0; iX<n; ++iX) {
                wrk[iX] = xThis[iX];
             }
-            ::SNLS_LUP_SubstituteDense<n>(a, piv, xThis, wrk);
+            ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, xThis, wrk);
          }
       }
    }
@@ -480,8 +500,10 @@ int SNLS_LUP_Decompose
          singular = true;
       }
       if (!singular) {
+         // same arithmetic as the serial versions: one reciprocal per column
+         const double rdi = 1.0 / a[i*n + i];
          for (int j = i + 1 + tid; j < n; j += nthreads) {
-            double factor = a[j*n + i] / a[i*n + i];
+            double factor = a[j*n + i] * rdi;
             a[j*n + i] = factor;
             for (int k = i + 1; k < n; ++k) {
                a[j*n + k] -= factor * a[i*n + k];
@@ -559,7 +581,7 @@ int SNLS_LUP_Solve
       }
       for (int i = n - 1; i >= 0; --i) {
          for (int k = i + 1; k < n; ++k) { x[i] -= a[i*n + k]*x[k]; }
-         x[i] = x[i] / a[i*n + i];
+         x[i] = x[i] * (1.0 / a[i*n + i]);
       }
    }
 
