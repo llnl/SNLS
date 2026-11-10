@@ -28,6 +28,16 @@
 
 #include "SNLS_gpu_portability.h"
 
+/// force-inline the small value-type helpers (on the host they otherwise
+/// stay calls for SIMD types)
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+#define SNLS_VT_INLINE __forceinline__
+#elif defined(__GNUC__)
+#define SNLS_VT_INLINE inline __attribute__((always_inline))
+#else
+#define SNLS_VT_INLINE inline
+#endif
+
 namespace snls {
 
 /// Per-value-type operations; the primary template is the scalar case.
@@ -59,32 +69,32 @@ template<class R> using index_t = typename value_traits<R>::index;
 template<class R> constexpr int lanes_of() { return value_traits<R>::lanes; }
 
 template<class R>
-__snls_hdev__ inline R select(const mask_t<R>& m, const R& a, const R& b) { return value_traits<R>::select(m, a, b); }
+__snls_hdev__ SNLS_VT_INLINE R select(const mask_t<R>& m, const R& a, const R& b) { return value_traits<R>::select(m, a, b); }
 template<class M>
-__snls_hdev__ inline bool any(const M& m) { return mask_traits<M>::any(m); }
+__snls_hdev__ SNLS_VT_INLINE bool any(const M& m) { return mask_traits<M>::any(m); }
 template<class M>
-__snls_hdev__ inline bool all(const M& m) { return mask_traits<M>::all(m); }
+__snls_hdev__ SNLS_VT_INLINE bool all(const M& m) { return mask_traits<M>::all(m); }
 /// dst = src where m is set
 template<class R>
-__snls_hdev__ inline void set_where(const mask_t<R>& m, R& dst, const R& src) { dst = value_traits<R>::select(m, src, dst); }
+__snls_hdev__ SNLS_VT_INLINE void set_where(const mask_t<R>& m, R& dst, const R& src) { dst = value_traits<R>::select(m, src, dst); }
 /// a where m is set, b elsewhere, for masks
 template<class M>
-__snls_hdev__ inline M merge_mask(const M& m, const M& a, const M& b) { return (m && a) || (!m && b); }
+__snls_hdev__ SNLS_VT_INLINE M merge_mask(const M& m, const M& a, const M& b) { return (m && a) || (!m && b); }
 /// a mask with every lane set (for double: true)
 template<class R>
-__snls_hdev__ inline mask_t<R> all_lanes() { const R z = 0.0; return z == z; }
+__snls_hdev__ SNLS_VT_INLINE mask_t<R> all_lanes() { const R z = 0.0; return z == z; }
 /// a mask with no lane set
 template<class R>
-__snls_hdev__ inline mask_t<R> no_lanes() { const R z = 0.0; return z != z; }
+__snls_hdev__ SNLS_VT_INLINE mask_t<R> no_lanes() { const R z = 0.0; return z != z; }
 
 /// lane l of v (as double), and setting it
 template<class R>
-__snls_hdev__ inline double lane(const R& v, int l) { return value_traits<R>::get(v, l); }
+__snls_hdev__ SNLS_VT_INLINE double lane(const R& v, int l) { return value_traits<R>::get(v, l); }
 template<class R>
-__snls_hdev__ inline void set_lane(R& v, int l, double x) { value_traits<R>::set(v, l, x); }
+__snls_hdev__ SNLS_VT_INLINE void set_lane(R& v, int l, double x) { value_traits<R>::set(v, l, x); }
 template<class M>
-__snls_hdev__ inline bool mask_lane(const M& m, int l) { return mask_traits<M>::get(m, l); }
+__snls_hdev__ SNLS_VT_INLINE bool mask_lane(const M& m, int l) { return mask_traits<M>::get(m, l); }
 template<class M>
-__snls_hdev__ inline void set_mask_lane(M& m, int l, bool x) { mask_traits<M>::set(m, l, x); }
+__snls_hdev__ SNLS_VT_INLINE void set_mask_lane(M& m, int l, bool x) { mask_traits<M>::set(m, l, x); }
 
 } // namespace snls
