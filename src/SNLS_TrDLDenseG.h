@@ -583,7 +583,14 @@ class SNLSTrDlDenseG
                double newtonScratch[_nDim];
                double* newtonDest = _reject_prev ? newtonScratch : nrStep;
 
-               const bool sol_stat = this->template computeNewtonStep<Coop>(tid, nthreads, piv, Jacobian, residual, newtonDest);
+               // Team mode must call the (barrier-containing) LU every pass. The
+               // solo path skips it after a rejected step, exactly like the
+               // original solve(): nrStep is still valid and the result would
+               // be discarded anyway.
+               bool sol_stat = true;
+               if (Coop || !_reject_prev) {
+                  sol_stat = this->template computeNewtonStep<Coop>(tid, nthreads, piv, Jacobian, residual, newtonDest);
+               }
                if constexpr (Coop) { RAJA::LaunchContext{}.teamSync(); } // after
 
                if (tid == 0) {
