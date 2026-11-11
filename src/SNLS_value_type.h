@@ -28,6 +28,7 @@
 
 #include "SNLS_gpu_portability.h"
 #include <type_traits>
+#include <math.h>
 
 /// force-inline the small value-type helpers (on the host they otherwise
 /// stay calls for SIMD types)
@@ -53,6 +54,10 @@ struct value_traits {
    __snls_hdev__ static inline void set(R& v, int, double x) { v = x; }
    /// b[i] where i is a per-point index
    __snls_hdev__ static inline R gather(const R* const b, const index& i) { return b[i]; }
+   /// exp/log/pow of the points in m (see exp_where below); one point: the plain call
+   __snls_hdev__ static inline R exp_where(bool, const R& x) { return ::exp(x); }
+   __snls_hdev__ static inline R log_where(bool, const R& x) { return ::log(x); }
+   __snls_hdev__ static inline R pow_where(bool, const R& x, double y) { return ::pow(x, y); }
 };
 
 /// Per-mask-type operations; the primary template is bool.
@@ -87,6 +92,18 @@ template<class T> struct non_deduced { using type = T; };
 /// namespace-scope constant (e.g. ecmech::zero) in device code.
 template<class R>
 __snls_hdev__ SNLS_VT_INLINE void set_where(const mask_t<R>& m, R& dst, const typename non_deduced<R>::type src) { dst = value_traits<R>::select(m, src, dst); }
+/// exp(x), log(x), pow(x, y) for the points in m; the other points get an
+/// unspecified finite value, which the caller must not use. Use inside an
+/// `if (any(m))` branch instead of `exp(x)` or `log(select(m, x, 1.0))`: no
+/// guard is needed for the points outside m, and a pack whose math runs one
+/// lane at a time evaluates only the points that need it. For double this is
+/// the plain call.
+template<class R>
+__snls_hdev__ SNLS_VT_INLINE R exp_where(const mask_t<R>& m, const R& x) { return value_traits<R>::exp_where(m, x); }
+template<class R>
+__snls_hdev__ SNLS_VT_INLINE R log_where(const mask_t<R>& m, const R& x) { return value_traits<R>::log_where(m, x); }
+template<class R>
+__snls_hdev__ SNLS_VT_INLINE R pow_where(const mask_t<R>& m, const R& x, double y) { return value_traits<R>::pow_where(m, x, y); }
 /// a where m is set, b elsewhere, for masks
 template<class M>
 __snls_hdev__ SNLS_VT_INLINE M merge_mask(const M& m, const M& a, const M& b) { return (m && a) || (!m && b); }
