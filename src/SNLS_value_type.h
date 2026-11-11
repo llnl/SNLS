@@ -36,6 +36,8 @@
 #define SNLS_VT_INLINE __forceinline__
 #elif defined(__GNUC__)
 #define SNLS_VT_INLINE inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define SNLS_VT_INLINE __forceinline
 #else
 #define SNLS_VT_INLINE inline
 #endif
