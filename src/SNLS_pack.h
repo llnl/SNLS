@@ -35,6 +35,22 @@
 #include <cstring>
 #include "SNLS_value_type.h"
 
+
+/// SNLS_PACK_LANES precedes every loop over the lanes of a pack. For gcc it
+/// is `#pragma GCC unroll 1`: gcc's early complete unroller (-O3) otherwise
+/// flattens these short loops before vectorization, so that a loop over an
+/// array of packs (a matrix-vector product, say) becomes the innermost loop and
+/// gcc's loop vectorizer vectorizes across the packs instead of within them
+/// (interleaved loads and stores, many permutes). Kept as loops, each lane loop
+/// is vectorized on its own into one vector operation. Empty for all other
+/// compilers, and in device passes.
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__NVCOMPILER) && \
+    !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
+#define SNLS_PACK_LANES _Pragma("GCC unroll 1")
+#else
+#define SNLS_PACK_LANES
+#endif
+
 namespace snls {
 namespace simd {
 
@@ -64,7 +80,7 @@ template<int N>
 struct alignas(pack_align<N>()) pack_mask {
    mask_lane_t v[N];
    __snls_hdev__ SNLS_VT_INLINE pack_mask() = default;
-   __snls_hdev__ SNLS_VT_INLINE explicit pack_mask(bool b) { for (int i = 0; i < N; ++i) { v[i] = b ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } }
+   __snls_hdev__ SNLS_VT_INLINE explicit pack_mask(bool b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] = b ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } }
    __snls_hdev__ SNLS_VT_INLINE bool operator[](int l) const { return v[l] != SNLS_MASK_FALSE; }
    __snls_hdev__ SNLS_VT_INLINE void set(int l, bool b) { v[l] = b ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; }
 };
@@ -74,32 +90,32 @@ struct alignas(pack_align<N>()) pack {
    double v[N];
    __snls_hdev__ SNLS_VT_INLINE pack() = default;
    /// broadcast (implicit, so double constants mix with packs)
-   __snls_hdev__ SNLS_VT_INLINE pack(double x) { for (int i = 0; i < N; ++i) { v[i] = x; } }
+   __snls_hdev__ SNLS_VT_INLINE pack(double x) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] = x; } }
    __snls_hdev__ SNLS_VT_INLINE double operator[](int l) const { return v[l]; }
    __snls_hdev__ SNLS_VT_INLINE void set(int l, double x) { v[l] = x; }
-   __snls_hdev__ SNLS_VT_INLINE pack& operator+=(const pack& b) { for (int i = 0; i < N; ++i) { v[i] += b.v[i]; } return *this; }
-   __snls_hdev__ SNLS_VT_INLINE pack& operator-=(const pack& b) { for (int i = 0; i < N; ++i) { v[i] -= b.v[i]; } return *this; }
-   __snls_hdev__ SNLS_VT_INLINE pack& operator*=(const pack& b) { for (int i = 0; i < N; ++i) { v[i] *= b.v[i]; } return *this; }
-   __snls_hdev__ SNLS_VT_INLINE pack& operator/=(const pack& b) { for (int i = 0; i < N; ++i) { v[i] /= b.v[i]; } return *this; }
+   __snls_hdev__ SNLS_VT_INLINE pack& operator+=(const pack& b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] += b.v[i]; } return *this; }
+   __snls_hdev__ SNLS_VT_INLINE pack& operator-=(const pack& b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] -= b.v[i]; } return *this; }
+   __snls_hdev__ SNLS_VT_INLINE pack& operator*=(const pack& b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] *= b.v[i]; } return *this; }
+   __snls_hdev__ SNLS_VT_INLINE pack& operator/=(const pack& b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] /= b.v[i]; } return *this; }
 };
 
 // element-wise arithmetic; a double operand is broadcast
 #define SNLS_PACK_BINOP(OP) \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator OP(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] OP b.v[i]; } return r; } \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator OP(const pack<N>& a, double b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] OP b; } return r; } \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator OP(double a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = a OP b.v[i]; } return r; }
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator OP(const pack<N>& a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] OP b.v[i]; } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator OP(const pack<N>& a, double b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] OP b; } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator OP(double a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = a OP b.v[i]; } return r; }
 SNLS_PACK_BINOP(+)
 SNLS_PACK_BINOP(-)
 SNLS_PACK_BINOP(*)
 SNLS_PACK_BINOP(/)
 #undef SNLS_PACK_BINOP
-template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator-(const pack<N>& a) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = -a.v[i]; } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator-(const pack<N>& a) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = -a.v[i]; } return r; }
 
 // comparisons give a lane mask
 #define SNLS_PACK_CMP(OP) \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, const pack<N>& b) { pack_mask<N> r; for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b.v[i]) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; } \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, double b) { pack_mask<N> r; for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; } \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(double a, const pack<N>& b) { pack_mask<N> r; for (int i = 0; i < N; ++i) { r.v[i] = (a OP b.v[i]) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; }
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, const pack<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b.v[i]) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, double b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(double a, const pack<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a OP b.v[i]) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; }
 SNLS_PACK_CMP(<)
 SNLS_PACK_CMP(<=)
 SNLS_PACK_CMP(>)
@@ -109,9 +125,9 @@ SNLS_PACK_CMP(!=)
 #undef SNLS_PACK_CMP
 
 // bitwise on the 0 / ~0 lanes (no short-circuit, no branches)
-template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator&&(const pack_mask<N>& a, const pack_mask<N>& b) { pack_mask<N> r; for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] & b.v[i]; } return r; }
-template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator||(const pack_mask<N>& a, const pack_mask<N>& b) { pack_mask<N> r; for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] | b.v[i]; } return r; }
-template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator!(const pack_mask<N>& a) { pack_mask<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ~a.v[i]; } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator&&(const pack_mask<N>& a, const pack_mask<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] & b.v[i]; } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator||(const pack_mask<N>& a, const pack_mask<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = a.v[i] | b.v[i]; } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator!(const pack_mask<N>& a) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = ~a.v[i]; } return r; }
 
 /// a where m is set, b elsewhere
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pack_select(const pack_mask<N>& m, const pack<N>& a, const pack<N>& b)
@@ -119,7 +135,7 @@ template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pack_select(const pack_mask
    pack<N> r;
    // bitwise blend through the integer representation: gcc keeps this in
    // vector registers where a ?: on the lanes was partly scalarized (S5)
-   for (int i = 0; i < N; ++i) {
+   SNLS_PACK_LANES for (int i = 0; i < N; ++i) {
       std::int64_t ia, ib;
       std::memcpy(&ia, &a.v[i], sizeof(double));
       std::memcpy(&ib, &b.v[i], sizeof(double));
@@ -142,20 +158,22 @@ template<int N> __snls_hdev__ SNLS_VT_INLINE bool pack_all(const pack_mask<N>& m
 // are the global-namespace C functions lane by lane, which vectorize when the compiler
 // has a vector version (fabs/copysign always; sqrt with -fno-math-errno;
 // exp/log/pow/sin/cos with a vector math library, see the file comment).
-template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmax(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] < b.v[i]) ? b.v[i] : a.v[i]; } return r; }
-template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmin(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = (b.v[i] < a.v[i]) ? b.v[i] : a.v[i]; } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmax(const pack<N>& a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] < b.v[i]) ? b.v[i] : a.v[i]; } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmin(const pack<N>& a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (b.v[i] < a.v[i]) ? b.v[i] : a.v[i]; } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmax(const pack<N>& a, double b) { return fmax(a, pack<N>(b)); }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmin(const pack<N>& a, double b) { return fmin(a, pack<N>(b)); }
-#define SNLS_PACK_FN1(F) \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> F(const pack<N>& a) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::F(a.v[i]); } return r; }
-SNLS_PACK_FN1(fabs)
-SNLS_PACK_FN1(sqrt)
-SNLS_PACK_FN1(exp)
-SNLS_PACK_FN1(log)
-SNLS_PACK_FN1(sin)
-SNLS_PACK_FN1(cos)
+// (SNLS_PACK_LANES only on loops that vectorize without a vector math
+// library: a lane loop around a libm call is left to the normal unrolling)
+#define SNLS_PACK_FN1(F, LANES) \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> F(const pack<N>& a) { pack<N> r; LANES for (int i = 0; i < N; ++i) { r.v[i] = ::F(a.v[i]); } return r; }
+SNLS_PACK_FN1(fabs, SNLS_PACK_LANES)
+SNLS_PACK_FN1(sqrt, SNLS_PACK_LANES)
+SNLS_PACK_FN1(exp, )
+SNLS_PACK_FN1(log, )
+SNLS_PACK_FN1(sin, )
+SNLS_PACK_FN1(cos, )
 #undef SNLS_PACK_FN1
-template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> copysign(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::copysign(a.v[i], b.v[i]); } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> copysign(const pack<N>& a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = ::copysign(a.v[i], b.v[i]); } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pow(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::pow(a.v[i], b.v[i]); } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pow(const pack<N>& a, double b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::pow(a.v[i], b); } return r; }
 
