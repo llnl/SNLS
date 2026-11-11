@@ -79,9 +79,14 @@ template<class M>
 __snls_hdev__ SNLS_VT_INLINE bool any(const M& m) { return mask_traits<M>::any(m); }
 template<class M>
 __snls_hdev__ SNLS_VT_INLINE bool all(const M& m) { return mask_traits<M>::all(m); }
-/// dst = src where m is set
+/// the type T itself, in a context where it is not deduced (std::type_identity_t in C++20)
+template<class T> struct non_deduced { using type = T; };
+/// dst = src where m is set. The value type comes from dst only, so src can
+/// be an expression or a double constant without an R(...) around it. src
+/// is taken by value: nvcc rejects binding a const reference to a host
+/// namespace-scope constant (e.g. ecmech::zero) in device code.
 template<class R>
-__snls_hdev__ SNLS_VT_INLINE void set_where(const mask_t<R>& m, R& dst, const R& src) { dst = value_traits<R>::select(m, src, dst); }
+__snls_hdev__ SNLS_VT_INLINE void set_where(const mask_t<R>& m, R& dst, const typename non_deduced<R>::type src) { dst = value_traits<R>::select(m, src, dst); }
 /// a where m is set, b elsewhere, for masks
 template<class M>
 __snls_hdev__ SNLS_VT_INLINE M merge_mask(const M& m, const M& a, const M& b) { return (m && a) || (!m && b); }

@@ -87,7 +87,7 @@ class SNLSTrDlDenseG_Lanes
                const M luOk = ::SNLS_LUP_SolveV<nDim>(Jacobian, newton, residual);
                for (int i = 0; i < nDim; ++i) {
                   set_where(fresh, grad[i], g[i]);
-                  set_where(fresh, nrStep[i], R(-newton[i]));
+                  set_where(fresh, nrStep[i], -newton[i]);
                }
                set_where(fresh, Jg_2, jg2);
                failed = failed || (fresh && !luOk);       // linearSolveFailure
@@ -109,7 +109,7 @@ class SNLSTrDlDenseG_Lanes
             const M rejected = active && !conv && !fail && reject_prev;
             if (any(rejected)) {
                set_where(rejected, res, res_0);
-               for (int i = 0; i < nDim; ++i) { set_where(rejected, _x[i], R(_x[i] - delx[i])); } // reject(delx)
+               for (int i = 0; i < nDim; ++i) { set_where(rejected, _x[i], _x[i] - delx[i]); } // reject(delx)
             }
             reject_prev = rejected;
             active = active && !conv && !fail;

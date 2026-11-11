@@ -125,7 +125,7 @@ void doglegV(const snls::mask_t<R>& active,
       for (int iX = 0; iX < nDim; ++iX) {
          set_where(newton, delx[iX], nrStep[iX]);
       }
-      set_where(newton, pred_resid, R(0e0));
+      set_where(newton, pred_resid, 0e0);
 #ifdef __snls_host_only__
       if constexpr (snls::is_scalar_value<R>()) {
          if ( _os != nullptr ) {
@@ -152,12 +152,12 @@ void doglegV(const snls::mask_t<R>& active,
          {
             const R factor = -delta * norm_grad_inv;
             for (int iX = 0; iX < nDim; ++iX) {
-               set_where(leg1, delx[iX], R(factor * grad[iX]));
+               set_where(leg1, delx[iX], factor * grad[iX]);
             }
          }
          {
             const R val = -(delta * norm_grad) + 0.5 * delta * delta * Jg_2 * (norm_grad_inv * norm_grad_inv);
-            set_where(leg1, pred_resid, R(sqrt(fmax(2.0 * val + res_0 * res_0, R(0.0)))));
+            set_where(leg1, pred_resid, sqrt(fmax(2.0 * val + res_0 * res_0, R(0.0))));
          }
 #ifdef __snls_host_only__
          if constexpr (snls::is_scalar_value<R>()) {
@@ -188,10 +188,10 @@ void doglegV(const snls::mask_t<R>& active,
             const R omb  = 1.0 - beta;
             const R omba = omb * alpha;
             for (int iX = 0; iX < nDim; ++iX) {
-               set_where(leg2, delx[iX], R(beta * nrStep[iX] - omba * grad[iX]));
+               set_where(leg2, delx[iX], beta * nrStep[iX] - omba * grad[iX]);
             }
             const R res_cauchy = select(jg_pos, R(sqrt(fmax(res_0 * res_0 - alpha * norm2_grad, R(0.0)))), res_0);
-            set_where(leg2, pred_resid, R(omb * res_cauchy));
+            set_where(leg2, pred_resid, omb * res_cauchy);
          }
 #ifdef __snls_host_only__
          if constexpr (snls::is_scalar_value<R>()) {
@@ -203,7 +203,7 @@ void doglegV(const snls::mask_t<R>& active,
       }
    }
    for (int iX = 0; iX < nDim; iX++) {
-      set_where(active, x[iX], R(x[iX] + delx[iX]));
+      set_where(active, x[iX], x[iX] + delx[iX]);
    }
 }
 
@@ -289,7 +289,7 @@ void updateDeltaV(const snls::mask_t<R>& m,
    }
    const auto evalOk = m && rjSuccess;
    if ( any(evalOk) ) {
-      set_where(evalOk, res, R(snls::linalg::norm<nDim>(residual)));
+      set_where(evalOk, res, snls::linalg::norm<nDim>(residual));
 #ifdef __snls_host_only__
       if constexpr (snls::is_scalar_value<R>()) {
          if ( os != nullptr ) {

@@ -122,16 +122,16 @@ public:
       {
          R tempa = delta    * _xiDecDelta ;
          R tempb = normfull * _xiDecDelta ;
-         set_where(full, delta, R(sqrt( tempa*tempb )));
+         set_where(full, delta, sqrt( tempa*tempb ));
       }
       const auto part = m && !took_full;
       if ( any(part) )
-         set_where(part, delta, R(delta * _xiDecDelta));
+         set_where(part, delta, delta * _xiDecDelta);
 
       const auto low = m && (delta < _deltaMin);
       if ( any(low) )
       {
-         set_where(low, delta, R(_deltaMin));
+         set_where(low, delta, _deltaMin);
 #ifdef __snls_host_only__
          if constexpr (snls::is_scalar_value<R>()) {
             if (strm) { *((std::ostream *) strm) << "delta now at min " << delta << std::endl ; }
@@ -158,11 +158,11 @@ public:
    void incrDeltaV(const snls::mask_t<R>& m, [[maybe_unused]] void* strm, R &delta) const
    {
       using snls::any; using snls::set_where;
-      set_where(m, delta, R(delta * _xiIncDelta));
+      set_where(m, delta, delta * _xiIncDelta);
       const auto high = m && (delta > _deltaMax);
       if ( any(high) )
       {
-         set_where(high, delta, R(_deltaMax));
+         set_where(high, delta, _deltaMax);
 #ifdef __snls_host_only__
          if constexpr (snls::is_scalar_value<R>()) {
             if (strm) { *((std::ostream *) strm) << "delta now at max " << delta << std::endl ; }
@@ -224,13 +224,13 @@ public:
                if (strm) { *((std::ostream *) strm) << "predicted change is zero, forcing delta larger" << std::endl; }
             }
 #endif
-            set_where(force, delta, R(fmin( delta * _xiForcedIncDelta, R(_deltaMax) )));
+            set_where(force, delta, fmin( delta * _xiForcedIncDelta, R(_deltaMax) ));
          }
       }
       const auto nonzeroPred = m && !(pred_change == 0e0);
       if ( any(nonzeroPred) )
       {
-         set_where(nonzeroPred, rho, R(actual_change / select(nonzeroPred, pred_change, R(1.0))));
+         set_where(nonzeroPred, rho, actual_change / select(nonzeroPred, pred_change, R(1.0)));
 #ifdef __snls_host_only__
          if constexpr (snls::is_scalar_value<R>()) {
             if (strm) { *((std::ostream *) strm) << "rho = " << rho << std::endl; }
