@@ -169,6 +169,8 @@ template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmax(const pack<N>& a, cons
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmin(const pack<N>& a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (b.v[i] < a.v[i]) ? b.v[i] : a.v[i]; } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmax(const pack<N>& a, double b) { return fmax(a, pack<N>(b)); }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmin(const pack<N>& a, double b) { return fmin(a, pack<N>(b)); }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmax(double a, const pack<N>& b) { return fmax(pack<N>(a), b); }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> fmin(double a, const pack<N>& b) { return fmin(pack<N>(a), b); }
 // (SNLS_PACK_LANES only on loops that vectorize without a vector math
 // library: a lane loop around a libm call is left to the normal unrolling)
 #define SNLS_PACK_FN1(F, LANES) \
@@ -207,6 +209,9 @@ SNLS_PACK_FN2(fmod)
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> copysign(const pack<N>& a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = ::copysign(a.v[i], b.v[i]); } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pow(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::pow(a.v[i], b.v[i]); } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pow(const pack<N>& a, double b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::pow(a.v[i], b); } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pow(double a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::pow(a, b.v[i]); } return r; }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> copysign(const pack<N>& a, double b) { return copysign(a, pack<N>(b)); }
+template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> copysign(double a, const pack<N>& b) { return copysign(pack<N>(a), b); }
 
 } // namespace simd
 
