@@ -289,6 +289,37 @@ public:
       return _status[0];
    }
 
+   /**
+    * @brief solve() for a caller that already knows f at the bracket ends
+    * (or only their signs), which saves the two evaluations there.
+    *
+    * fl and fh must be f(xl) and f(xh), or any values of the same sign and
+    * at least the same magnitude (e.g. -1 and +1 times a large number when
+    * only the signs are known; a lane whose f(xl) or f(xh) is zero should
+    * pass the true zero). x, the initial guess, must be in [xl, xh].
+    */
+   __snls_hdev__
+   inline
+   SNLSStatus_t
+   solve( R       &x,
+          R        xl,
+          R        xh,
+          R        fl,
+          R        fh
+          ) {
+
+      for (int l = 0; l < nLanes; ++l) { _status[l] = unset; }
+      _converged = no_lanes<R>();
+      solveLanes(x, xl, xh, &fl, &fh);
+      for (int l = 0; l < nLanes; ++l) {
+         if (isConverged(_status[l])) { set_mask_lane(_converged, l, true); }
+      }
+      for (int l = 0; l < nLanes; ++l) {
+         if (!isConverged(_status[l])) { return _status[l]; }
+      }
+      return _status[0];
+   }
+
 private:
 
    /// _status[l] = st for the lanes in m
@@ -301,7 +332,9 @@ private:
    void
    solveLanes( R       &x,
                R        xl,
-               R        xh
+               R        xh,
+               const R* const flIn = nullptr,
+               const R* const fhIn = nullptr
                ) {
 
       mask act = all_lanes<R>();
@@ -319,7 +352,12 @@ private:
       }
       
       R fl, fh ;
-      {
+      if ( flIn ) {
+         // the caller gave f at the bracket ends
+         fl = *flIn;
+         fh = *fhIn;
+      }
+      else {
          R tmpJ;
          {
             const mask ok = computeFJ(fl, tmpJ, xl, act) ;
