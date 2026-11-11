@@ -28,6 +28,15 @@ template<typename CFJ, class R>
 struct has_computeFJ_value_type<CFJ, R, std::void_t<decltype(std::declval<CFJ&>().computeFJ(
    std::declval<R&>(), std::declval<R&>(), std::declval<const R&>()))>> : std::true_type {};
 
+/// CFJ also takes the lanes that need a value: computeFJ(f, J, x, active)
+/// (lets a pack CFJ evaluate expensive functions only for those lanes, e.g.
+/// with exp_where; the other lanes' f and J are not used)
+template<typename CFJ, class R, typename = void>
+struct has_computeFJ_masked : std::false_type {};
+template<typename CFJ, class R>
+struct has_computeFJ_masked<CFJ, R, std::void_t<decltype(std::declval<CFJ&>().computeFJ(
+   std::declval<R&>(), std::declval<R&>(), std::declval<const R&>(), std::declval<const mask_t<R>&>()))>> : std::true_type {};
+
 // 1D Newton solver, with bounding/bisection checks
 //
 // Value type R (see SNLS_value_type.h): with R = double (the default) this
@@ -38,6 +47,9 @@ struct has_computeFJ_value_type<CFJ, R, std::void_t<decltype(std::declval<CFJ&>(
 // getStatus(l), getNFEvals(l) and getConverged(). For a pack the CFJ
 // provides
 //    mask_t<R> computeFJ( R& f, R& J, const R& x ) ;
+// or, to be told which lanes need a value (the others' results are not
+// used, so expensive functions can be evaluated for those lanes only),
+//    mask_t<R> computeFJ( R& f, R& J, const R& x, const mask_t<R>& active ) ;
 //
 template< typename CFJ, class R = double >
 class NewtonBB
@@ -68,7 +80,7 @@ public:
       }
 
    // destructor
-   __snls_hdev__ ~NewtonBB() {
+   __snls_hdev__ SNLS_VT_INLINE ~NewtonBB() {
 #ifdef __snls_host_only__
       if ( _outputLevel > 1 && _os != nullptr ) {
          *_os << "NewtonBB Function evaluations : " << _fevals[0] << std::endl;
@@ -93,7 +105,7 @@ public:
 
    /// per-equation results; l is the lane (0 for double)
    __snls_hdev__
-   inline
+   SNLS_VT_INLINE
    int
    getNFEvals(int l = 0) const { return(_fevals[l]); }
    __snls_hdev__ inline SNLSStatus_t getStatus(int l = 0) const { return(_status[l]); }
@@ -102,11 +114,14 @@ public:
 
    /// f and J at x, for the lanes in active (counted in getNFEvals)
    __snls_hdev__
-   inline
+   SNLS_VT_INLINE
    mask
    computeFJ(R& fh, R& Jh, const R& xh, const mask& active = all_lanes<R>()) {
       for (int l = 0; l < nLanes; ++l) { _fevals[l] += mask_lane(active, l) ? 1 : 0; }
-      if constexpr(has_valid_computeFJ<CFJ>::value || (!is_scalar_value<R>() && has_computeFJ_value_type<CFJ, R>::value)) {
+      if constexpr(!is_scalar_value<R>() && has_computeFJ_masked<CFJ, R>::value) {
+         return mask(_cfj.computeFJ(fh, Jh, xh, active));
+      }
+      else if constexpr(has_valid_computeFJ<CFJ>::value || (!is_scalar_value<R>() && has_computeFJ_value_type<CFJ, R>::value)) {
          return mask(_cfj.computeFJ(fh, Jh, xh));
       }
       else {
@@ -124,7 +139,7 @@ public:
     * that were bracketed.
     */
    __snls_hdev__
-   inline
+   SNLS_VT_INLINE
    mask
    doBoundA( R &xl,
              R &xh,
@@ -270,7 +285,7 @@ public:
    // otherwise the status of the first lane that did not (see getStatus(l)
    // and getConverged()).
    __snls_hdev__
-   inline
+   SNLS_VT_INLINE
    SNLSStatus_t 
    solve( R       &x,
           R        xl,
@@ -299,7 +314,7 @@ public:
     * pass the true zero). x, the initial guess, must be in [xl, xh].
     */
    __snls_hdev__
-   inline
+   SNLS_VT_INLINE
    SNLSStatus_t
    solve( R       &x,
           R        xl,
@@ -328,7 +343,7 @@ private:
    }
 
    __snls_hdev__
-   inline
+   SNLS_VT_INLINE
    void
    solveLanes( R       &x,
                R        xl,
