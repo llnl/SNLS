@@ -43,9 +43,11 @@
 /// gcc's loop vectorizer vectorizes across the packs instead of within them
 /// (interleaved loads and stores, many permutes). Kept as loops, each lane loop
 /// is vectorized on its own into one vector operation. Empty for all other
-/// compilers, and in device passes.
+/// compilers, and in device passes. Also empty under nvcc: its front end
+/// defines __GNUC__ but does not recognize the pragma (warning 1675), so a
+/// CUDA build's host code does not get this fix.
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__NVCOMPILER) && \
-    !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
+    !defined(__NVCC__) && !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
 #define SNLS_PACK_LANES _Pragma("GCC unroll 1")
 #else
 #define SNLS_PACK_LANES
@@ -177,7 +179,31 @@ SNLS_PACK_FN1(exp, )
 SNLS_PACK_FN1(log, )
 SNLS_PACK_FN1(sin, )
 SNLS_PACK_FN1(cos, )
+SNLS_PACK_FN1(tan, )
+SNLS_PACK_FN1(asin, )
+SNLS_PACK_FN1(acos, )
+SNLS_PACK_FN1(atan, )
+SNLS_PACK_FN1(sinh, )
+SNLS_PACK_FN1(cosh, )
+SNLS_PACK_FN1(tanh, )
+SNLS_PACK_FN1(exp2, )
+SNLS_PACK_FN1(expm1, )
+SNLS_PACK_FN1(log2, )
+SNLS_PACK_FN1(log10, )
+SNLS_PACK_FN1(log1p, )
+SNLS_PACK_FN1(cbrt, )
+SNLS_PACK_FN1(floor, SNLS_PACK_LANES)
+SNLS_PACK_FN1(ceil, SNLS_PACK_LANES)
+SNLS_PACK_FN1(trunc, SNLS_PACK_LANES)
 #undef SNLS_PACK_FN1
+#define SNLS_PACK_FN2(F) \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> F(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::F(a.v[i], b.v[i]); } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> F(const pack<N>& a, double b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::F(a.v[i], b); } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> F(double a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::F(a, b.v[i]); } return r; }
+SNLS_PACK_FN2(atan2)
+SNLS_PACK_FN2(hypot)
+SNLS_PACK_FN2(fmod)
+#undef SNLS_PACK_FN2
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> copysign(const pack<N>& a, const pack<N>& b) { pack<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = ::copysign(a.v[i], b.v[i]); } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pow(const pack<N>& a, const pack<N>& b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::pow(a.v[i], b.v[i]); } return r; }
 template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pow(const pack<N>& a, double b) { pack<N> r; for (int i = 0; i < N; ++i) { r.v[i] = ::pow(a.v[i], b); } return r; }
