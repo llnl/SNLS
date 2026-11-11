@@ -73,7 +73,12 @@ using mask_lane_t = std::int64_t;  // 0 or -1 (all bits set), as wide as a doubl
 #define SNLS_MASK_FALSE std::int64_t(0)
 
 /// alignment of a pack: its full size for 2/4/8 lanes, so a pack maps to one
-/// vector register and loads/stores of it are aligned
+/// vector register and loads/stores of it are aligned. Packs are meant for
+/// automatic storage (locals, members of local objects). The compiler emits
+/// aligned vector moves for them, so a heap array of packs must come from
+/// C++17 new / std::vector (which honor the alignment) or from an allocator
+/// that guarantees it (umpire pools default to 16 bytes; use
+/// umpire::strategy::AlignedAllocator).
 template<int N> constexpr std::size_t pack_align() { return (N == 2 || N == 4 || N == 8) ? sizeof(double) * N : alignof(double); }
 
 template<int N>
