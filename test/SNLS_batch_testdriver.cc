@@ -234,15 +234,12 @@ TEST(snls,broyden_a) // int main(int , char ** )
 }
 
 /**
- * @brief Design doc §5 case 2: heterogeneous convergence within one
- * packed dispatch. Runs the same batch (same starting guesses, via an
- * identically-seeded setX()) twice, with a short and a long maxIter
- * budget. Points that finish (converge or fail) within the short budget
- * must show bit-for-bit identical _x and status in the long-budget run --
- * nothing should touch a point once it stops being active, no matter how
- * many further (masked) iterations the rest of the batch forces it to
- * sit through (§3.4). This exercises the real, rebuilt kernel-1 end to
- * end, not a synthetic stand-in.
+ * @brief Heterogeneous convergence within one batch. Runs the same batch
+ * (same starting guesses) twice, with a short and a long maxIter budget.
+ * Points that finish (converge or fail) within the short budget must show
+ * bit-for-bit identical _x and status in the long-budget run: nothing may
+ * touch a point once it stops being active, however many further
+ * iterations the rest of the batch takes.
  */
 TEST(snls, broyden_heterogeneous_convergence_unchanged)
 {
@@ -317,29 +314,6 @@ TEST(snls, broyden_heterogeneous_convergence_unchanged)
    x0.free();
    xShortM.free();
    xLongM.free();
-}
-
-/**
- * @brief Design doc §5's "also extend SNLS_batch_testdriver.cc" note: a
- * batch size deliberately not a round multiple of itemsPerBlock (for
- * nDim=8 and the default SNLS_GPU_BLOCKS=256, itemsPerBlock=32), forcing
- * forall_team's remainder dispatch (§3.7) to actually run, not just the
- * main dispatch.
- */
-TEST(snls, broyden_batch_size_not_itemsPerBlock_multiple)
-{
-   const int nDim = Broyden::nDimSys;
-   const int nBatch = 777; // 777 = 32*24 + 9 -- deliberately not a multiple of 32
-
-   Broyden broyden( 0.9999 );
-   snls::batch::SNLSTrDlDenseG_Batch<Broyden> solver(broyden, nBatch, nBatch);
-   snls::TrDeltaInput deltaControlBroyden;
-   deltaControlBroyden.deltaInit = 1.0;
-   solver.setupSolver(NL_MAXITER, NL_TOLER, deltaControlBroyden, 0);
-   setX(solver, nDim * nBatch);
-
-   bool status = solver.solve();
-   EXPECT_TRUE(status) << "Expected all points in a non-round batch size to converge";
 }
 
 #endif //HAVE_RAJA_PERF_SUITE

@@ -22,8 +22,7 @@
  *
  * Only double is defined here. A pack type is added by specializing
  * value_traits and mask_traits before the templates are instantiated with
- * it (ExaCMech's CPU SIMD experiment does this for
- * std::experimental::native_simd<double>).
+ * it; SNLS_pack.h does this for snls::simd::pack<N>.
  */
 
 #include "SNLS_gpu_portability.h"

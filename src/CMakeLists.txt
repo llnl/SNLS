@@ -17,7 +17,6 @@ set(SNLS_HEADERS
     SNLS_linalg.h
     SNLS_value_type.h
     SNLS_pack.h
-    SNLS_TrDLDenseG_Lanes.h
     SNLS_kernels.h
     SNLS_kernels_batch.h)
 
