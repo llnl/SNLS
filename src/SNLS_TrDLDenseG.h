@@ -182,15 +182,20 @@ class SNLSTrDlDenseG
          }
 
          mask active = active0;
+         // the trust-region state as locals, written back at the exits: as
+         // members (the solver object lives in local memory on GPUs, since the
+         // problem reads _x through a pointer) every iteration loaded and stored
+         // them, and the GPU kernels spilled more
+         R delta = _delta, res = _res, rhoLast = _rhoLast;
          _converged = no_lanes<R>();
          for (int l = 0; l < nLanes; ++l) {
             if (mask_lane(active, l)) { _status[l] = unConverged ; _fevals[l] = 0 ; _nJFact[l] = 0 ; _nIters[l] = 0 ; }
          }
 
-         set_where(active, _delta, R(_deltaControl->getDeltaInit())) ;
+         set_where(active, delta, R(_deltaControl->getDeltaInit())) ;
 #ifdef __snls_host_only__
          if constexpr (is_scalar_value<R>()) {
-            if (_os) { *_os << "initial delta = " << _delta << std::endl ; }
+            if (_os) { *_os << "initial delta = " << delta << std::endl ; }
          }
 #endif
 
@@ -202,14 +207,14 @@ class SNLSTrDlDenseG
             if (any(initFail)) {
                setStatus(initFail, initEvalFailure);
                active = active && rjSuccess;
-               if (!any(active)) { return _converged; }
+               if (!any(active)) { _delta = delta; _res = res; _rhoLast = rhoLast; return _converged; }
             }
          }
-         set_where(active, _res, snls::linalg::norm<_nDim>(residual));
-         R res_0 = _res ;
+         set_where(active, res, snls::linalg::norm<_nDim>(residual));
+         R res_0 = res ;
 #ifdef __snls_host_only__
          if constexpr (is_scalar_value<R>()) {
-            if (_os) { *_os << "res = " << _res << std::endl ; }
+            if (_os) { *_os << "res = " << res << std::endl ; }
          }
 #endif
 
@@ -270,7 +275,7 @@ class SNLSTrDlDenseG
             const R nr_norm = snls::linalg::norm<_nDim>(nrStep);
 
             // computes the updated delta x, predicated residual error, and whether or not NR method was used.
-            snls::doglegV<_nDim, R>(active, _delta, res_0, nr_norm, Jg_2, grad, nrStep,
+            snls::doglegV<_nDim, R>(active, delta, res_0, nr_norm, Jg_2, grad, nrStep,
                                     delx, _x, pred_resid, use_nr, _os);
             reject_prev = no_lanes<R>();
 
@@ -279,7 +284,7 @@ class SNLSTrDlDenseG
                const mask rjSuccess = this->computeRJ(residual, Jacobian, active) ; // at _x
                mask conv = no_lanes<R>(), fail = no_lanes<R>();
                snls::updateDeltaV<_nDim, true, R>(active, _deltaControl, residual, res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
-                                                  _delta, _res, _rhoLast, reject_prev, conv, fail, _os);
+                                                  delta, res, rhoLast, reject_prev, conv, fail, _os);
                if (any(conv || fail)) {
                   setStatus(fail, SNLSStatus_t::deltaFailure);
                   setStatus(conv, SNLSStatus_t::converged);
@@ -296,14 +301,15 @@ class SNLSTrDlDenseG
                   *_os << "rejecting solution" << std::endl ;
                }
 #endif
-               set_where(reject_prev, _res, res_0) ;
+               set_where(reject_prev, res, res_0) ;
                this->reject( delx, reject_prev ) ;
             }
             //
-            set_where(active, res_0, _res);
+            set_where(active, res_0, res);
 
          } // iter < _maxIter
 
+         _delta = delta; _res = res; _rhoLast = rhoLast; 
          return _converged ;
 
       }
