@@ -51,7 +51,18 @@ struct has_computeFJ_masked<CFJ, R, std::void_t<decltype(std::declval<CFJ&>().co
 // used, so expensive functions can be evaluated for those lanes only),
 //    mask_t<R> computeFJ( R& f, R& J, const R& x, const mask_t<R>& active ) ;
 //
-template< typename CFJ, class R = double >
+/// The iteration NewtonBB uses inside the bracket.
+///  - safeguarded (default): the classic safeguarded Newton (as in Numerical
+///    Recipes' rtsafe): bisect when the Newton step leaves the bracket or
+///    does not halve the step of two iterations ago.
+///  - newtonFirst: take the Newton step whenever it stays strictly inside the
+///    bracket, bisect otherwise. Less work per iteration (one lane reduction),
+///    which matters most for packs. It drops the step-halving safeguard, so a
+///    function whose Newton steps creep (e.g. near a multiple root) can need
+///    more iterations; meant for smooth monotone functions.
+enum class NewtonBBStep { safeguarded, newtonFirst };
+
+template< typename CFJ, class R = double, NewtonBBStep Step = NewtonBBStep::safeguarded >
 class NewtonBB
 {
 public:
@@ -337,6 +348,48 @@ public:
 
 private:
 
+   /// newtonFirst iteration (see NewtonBBStep): x in [xl, xh] with
+   /// f(xl) <= 0 <= f(xh), fun and J at x, act the lanes still iterating
+   __snls_hdev__
+   SNLS_VT_INLINE
+   void
+   iterateNewtonFirst( R &x, R &xl, R &xh, R &fun, R &J, mask act ) {
+      mask conv = no_lanes<R>();
+      for ( int j = 0; j < _maxIter; ++j ) {
+         const R xn = x - fun / select(act, J, R(1.0));
+         const R xb = xl + ( xh - xl ) / 2.0;
+         // !(inside) also catches a NaN step
+         const mask out = !( (xn > xl) && (xn < xh) );
+         const R xnew = select(out, xb, xn);
+         if ( j > 10 ) {
+            const mask cb = act && (fabs(xnew - x) < _tolx);
+            if ( any(cb) ) {
+               setStatus(cb, convByBracket);
+               act = act && !cb;
+               if ( !any(act) ) { break; }
+            }
+         }
+         set_where(act, x, xnew);
+         const mask ok = computeFJ(fun, J, x, act);
+         {
+            const mask ef = act && !ok;
+            if ( any(ef) ) {
+               setStatus(ef, evalFailure);
+               act = act && ok;
+            }
+         }
+         const mask c = act && (fabs(fun) < _tol);
+         conv = conv || c;
+         act = act && !c;
+         if ( !any(act) ) { break; }
+         const mask neg = act && (fun < 0.0);
+         set_where(neg, xl, x);
+         set_where(act && !neg, xh, x);
+      }
+      setStatus(conv, converged);
+      setStatus(act, unConverged);
+   }
+
    /// _status[l] = st for the lanes in m
    __snls_hdev__ inline void setStatus(const mask& m, SNLSStatus_t st) {
       for (int l = 0; l < nLanes; ++l) { if (mask_lane(m, l)) { _status[l] = st; } }
@@ -436,6 +489,17 @@ private:
          }
       }
    
+      if constexpr (Step == NewtonBBStep::newtonFirst) {
+         {
+            const mask lo = act && (fun < 0.0) && (fun > fl);
+            const mask hi = act && !lo && (fun > 0.0) && (fun < fh);
+            set_where(lo, xl, x);
+            set_where(hi, xh, x);
+         }
+         iterateNewtonFirst(x, xl, xh, fun, J, act);
+         return ;
+      }
+
       R dxold = fabs( xh - xl ) ;
       R dx = dxold ;
 
@@ -459,28 +523,30 @@ private:
                                    || fabs(2.0 * fun) > fabs(dxold * J) );
          const mask nwt = act && !bis;
          set_where(act, dxold, dx);
-         if ( any(bis) ) {
-            set_where(bis, dx, ( xh - xl) / 2.0);
-            set_where(bis, x, xl + dx);
+         {
+            // both candidate steps, then a per-lane choice: no branch on the
+            // lanes' data (same values as taking one branch per lane)
+            const R dxb = ( xh - xl) / 2.0;
+            const R dxn = -fun / select(nwt, J, R(1.0));
+            const R xb = xl + dxb;
+            const R xn = x + dxn;
+            set_where(bis, dx, dxb);
+            set_where(nwt, dx, dxn);
+            set_where(bis, x, xb);
+            set_where(nwt, x, xn);
 #ifdef __snls_host_only__
             if constexpr (is_scalar_value<R>()) {
-               if (_os) { *_os << "NewtonBB doing bisection with dx : " << fabs(dx) << std::endl ; }
+               if (_os) {
+                  if (bis) { *_os << "NewtonBB doing bisection with dx : " << fabs(dx) << std::endl ; }
+                  else { *_os << "NewtonBB trying newton step with dx : " << dx << std::endl ; }
+               }
             }
 #endif
-         }
-         if ( any(nwt) ) {
-            set_where(nwt, dx, -fun / select(nwt, J, R(1.0)));
-#ifdef __snls_host_only__
-            if constexpr (is_scalar_value<R>()) {
-               if (_os) { *_os << "NewtonBB trying newton step with dx : " << dx << std::endl ; }
-            }
-#endif
-            set_where(nwt, x, x + dx);
          }
   
          {
-            const mask cb = act && (fabs(dx) < _tolx) && mask(j > 10);
-            if ( any(cb) ) {
+            const mask cb = (j > 10) ? mask(act && (fabs(dx) < _tolx)) : no_lanes<R>();
+            if ( (j > 10) && any(cb) ) {
                //
                // could additionally check (fabs(x) > _tolx) && (fabs(dx) / fabs(x) < _tol) for convergence
                // but that may in some cases be too sloppy
