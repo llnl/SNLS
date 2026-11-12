@@ -67,6 +67,7 @@ public:
       return success;
    }
 
+   /// one point (double): decrDeltaPastFullStepV for the one lane
    __snls_hdev__
    bool decrDeltaPastFullStep(void* strm, double& delta, double normfull, bool took_full) const
    {

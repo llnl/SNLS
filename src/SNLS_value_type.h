@@ -50,8 +50,11 @@ struct value_traits {
    /// index type for per-point integer data (pivot rows)
    using index = int;
    static constexpr int lanes = 1;
+   /// a if m, else b
    __snls_hdev__ static inline R select(bool m, const R& a, const R& b) { return m ? a : b; }
+   /// the value (the one lane)
    __snls_hdev__ static inline double get(const R& v, int) { return v; }
+   /// set the value (the one lane) to x
    __snls_hdev__ static inline void set(R& v, int, double x) { v = x; }
    /// b[i] where i is a per-point index
    __snls_hdev__ static inline R gather(const R* const b, const index& i) { return b[i]; }
@@ -64,9 +67,13 @@ struct value_traits {
 /// Per-mask-type operations; the primary template is bool.
 template<class M>
 struct mask_traits {
+   /// true if any lane is set (for bool: the value)
    __snls_hdev__ static inline bool any(const M& m) { return m; }
+   /// true if every lane is set (for bool: the value)
    __snls_hdev__ static inline bool all(const M& m) { return m; }
+   /// the flag of the one lane
    __snls_hdev__ static inline bool get(const M& m, int) { return m; }
+   /// set the flag of the one lane to x
    __snls_hdev__ static inline void set(M& m, int, bool x) { m = x; }
 };
 

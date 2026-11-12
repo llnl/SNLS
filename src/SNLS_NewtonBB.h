@@ -119,6 +119,7 @@ public:
    SNLS_VT_INLINE
    int
    getNFEvals(int l = 0) const { return(_fevals[l]); }
+   /// the status of lane l's last solve (lane 0 for double)
    __snls_hdev__ inline SNLSStatus_t getStatus(int l = 0) const { return(_status[l]); }
    /// the lanes that converged in the last solve (converged or convByBracket)
    __snls_hdev__ inline mask getConverged() const { return(_converged); }

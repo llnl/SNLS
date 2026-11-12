@@ -83,12 +83,17 @@ using mask_lane_t = std::int64_t;  // 0 or -1 (all bits set), as wide as a doubl
 /// umpire::strategy::AlignedAllocator).
 template<int N> constexpr std::size_t pack_align() { return (N == 2 || N == 4 || N == 8) ? sizeof(double) * N : alignof(double); }
 
+/// The mask type of pack<N>: one flag per lane, stored as an integer of the
+/// lanes' width (all bits set or clear) so a select is a bitwise blend
 template<int N>
 struct alignas(pack_align<N>()) pack_mask {
-   mask_lane_t v[N];
+   mask_lane_t v[N];   ///< per lane: SNLS_MASK_TRUE or SNLS_MASK_FALSE
    __snls_hdev__ SNLS_VT_INLINE pack_mask() = default;
+   /// every lane set to b
    __snls_hdev__ SNLS_VT_INLINE explicit pack_mask(bool b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] = b ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } }
+   /// lane l's flag
    __snls_hdev__ SNLS_VT_INLINE bool operator[](int l) const { return v[l] != SNLS_MASK_FALSE; }
+   /// set lane l's flag to b
    __snls_hdev__ SNLS_VT_INLINE void set(int l, bool b) { v[l] = b ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; }
 };
 
@@ -222,8 +227,11 @@ struct value_traits<simd::pack<N>> {
    using mask = simd::pack_mask<N>;
    using index = R; // per-lane pivot rows, held as doubles
    static constexpr int lanes = N;
+   /// a in the lanes of m, b elsewhere
    __snls_hdev__ static SNLS_VT_INLINE R select(const mask& m, const R& a, const R& b) { return simd::pack_select(m, a, b); }
+   /// lane l of v
    __snls_hdev__ static SNLS_VT_INLINE double get(const R& v, int l) { return v[l]; }
+   /// set lane l of v to x
    __snls_hdev__ static SNLS_VT_INLINE void set(R& v, int l, double x) { v.set(l, x); }
    // exp/log/pow for the lanes in m only (one call per needed lane); with
    // SNLS_PACK_VECTOR_MATH (for builds whose compiler maps the per-lane
@@ -248,9 +256,13 @@ struct value_traits<simd::pack<N>> {
 template<int N>
 struct mask_traits<simd::pack_mask<N>> {
    using M = simd::pack_mask<N>;
+   /// true if any lane is set
    __snls_hdev__ static SNLS_VT_INLINE bool any(const M& m) { return simd::pack_any(m); }
+   /// true if every lane is set
    __snls_hdev__ static SNLS_VT_INLINE bool all(const M& m) { return simd::pack_all(m); }
+   /// lane l's flag
    __snls_hdev__ static SNLS_VT_INLINE bool get(const M& m, int l) { return m[l]; }
+   /// set lane l's flag to x
    __snls_hdev__ static SNLS_VT_INLINE void set(M& m, int l, bool x) { m.set(l, x); }
 };
 
