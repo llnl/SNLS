@@ -393,7 +393,7 @@ snls::mask_t<R> SNLS_LUP_SolveXV
 }
 
 template<int n> // size of the system (NxN)
-__snls_hdev__ SNLS_TRIAL_FN_4
+__snls_hdev__ 
 int SNLS_LUP_SolveX
 (
    double* const a    ,     ///< NxN source matrix, dense, row-major, modified on output

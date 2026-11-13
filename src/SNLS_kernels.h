@@ -99,7 +99,7 @@ struct has_valid_computeFJ_lamb <
 /// them. For one point (double) these are the original operations.
 template<int nDim, class R>
 __snls_hdev__
-inline SNLS_TRIAL_FN_2
+inline
 void doglegV(const snls::mask_t<R>& active,
              const R& delta,
              const R& res_0,
@@ -250,7 +250,7 @@ void snls_swap(T& v1, T& v2) {
 /// original operations.
 template<int nDim, bool IdenticalRetry, class R>
 __snls_hdev__
-inline SNLS_TRIAL_FN_3
+inline
 void updateDeltaV(const snls::mask_t<R>& m,
                   const TrDeltaControl* const deltaControl,
                   const R* const residual,
