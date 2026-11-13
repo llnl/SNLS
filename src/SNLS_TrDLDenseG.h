@@ -175,7 +175,7 @@ class SNLSTrDlDenseG
        * @brief Solve the lanes in active only; the other lanes' _x and
        * results are left alone. Returns the lanes that converged.
        */
-      __snls_hdev__ mask solve(const mask& active0) {
+      __snls_hdev__ SNLS_TRIAL_FN_0 mask solve(const mask& active0) {
 
          if ( _deltaControl == nullptr ) {
             SNLS_FAIL("solve", "_deltaControl not set") ;
@@ -391,7 +391,7 @@ class SNLSTrDlDenseG
       }
 
       // newton = -J^{-1} r for the lanes in m; returns the lanes that succeeded
-      __snls_hdev__ inline mask  computeNewtonStep (R* const       J,
+      __snls_hdev__ inline SNLS_TRIAL_FN_1 mask  computeNewtonStep (R* const       J,
                                                     const R* const r,
                                                     R* const       newton,
                                                     const mask&    m ) {

@@ -41,3 +41,47 @@
 #else
 #define __snls_host_only__      
 #endif
+
+// Trial switches (MI300A bcc_e investigation, kit BCC_E_TRIALS.md): with
+// -DSNLS_TRIAL_FN_MASK=<bits>, bit k gives function SNLS_TRIAL_FN_k (the list in that
+// document) device attributes, in the device pass only (HIP). SNLS_TRIAL_FN_MODE=1:
+// noinline; SNLS_TRIAL_FN_MODE=2 (default): noinline and optnone (that function is
+// compiled without optimization, the rest as usual). Off by default.
+// SNLS_TRIAL_FN_HOST applies them in host passes too (to test the switches on a CPU).
+#if defined(SNLS_TRIAL_FN_MASK) && (defined(__HIP_DEVICE_COMPILE__) || defined(SNLS_TRIAL_FN_HOST))
+#if defined(SNLS_TRIAL_FN_MODE) && (SNLS_TRIAL_FN_MODE == 1)
+#define SNLS_TRIAL_FN_ATTR __attribute__((noinline))
+#else
+#define SNLS_TRIAL_FN_ATTR __attribute__((noinline, optnone))
+#endif
+#if ((SNLS_TRIAL_FN_MASK) >> 0) & 1
+#define SNLS_TRIAL_FN_0 SNLS_TRIAL_FN_ATTR
+#endif
+#if ((SNLS_TRIAL_FN_MASK) >> 1) & 1
+#define SNLS_TRIAL_FN_1 SNLS_TRIAL_FN_ATTR
+#endif
+#if ((SNLS_TRIAL_FN_MASK) >> 2) & 1
+#define SNLS_TRIAL_FN_2 SNLS_TRIAL_FN_ATTR
+#endif
+#if ((SNLS_TRIAL_FN_MASK) >> 3) & 1
+#define SNLS_TRIAL_FN_3 SNLS_TRIAL_FN_ATTR
+#endif
+#if ((SNLS_TRIAL_FN_MASK) >> 4) & 1
+#define SNLS_TRIAL_FN_4 SNLS_TRIAL_FN_ATTR
+#endif
+#endif
+#ifndef SNLS_TRIAL_FN_0
+#define SNLS_TRIAL_FN_0
+#endif
+#ifndef SNLS_TRIAL_FN_1
+#define SNLS_TRIAL_FN_1
+#endif
+#ifndef SNLS_TRIAL_FN_2
+#define SNLS_TRIAL_FN_2
+#endif
+#ifndef SNLS_TRIAL_FN_3
+#define SNLS_TRIAL_FN_3
+#endif
+#ifndef SNLS_TRIAL_FN_4
+#define SNLS_TRIAL_FN_4
+#endif
