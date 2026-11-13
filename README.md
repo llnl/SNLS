@@ -50,6 +50,47 @@ Within the `SNLS_linalg.h` we provide a number of basic linear algebra functions
 ## Availability of above abstractions
 All of these are available if you build the code with the cmake feature `-DUSE_BATCH_SOLVERS=ON` which requires the RAJA Portability Suite to work. If you only have RAJA and you build with the cmake feature `-DUSE_RAJA_ONLY=ON` then you have access to all of the above but the memory manager abstractions. If you have none of those features turned on then you only have access to the linear algebra functions.
 
+# VALUE TYPES AND SIMD PACKS
+
+The dense solvers (`SNLSTrDlDenseG`, `NewtonBB`), the dense LU solve and the trust-region kernels are templates on a value type `R`:
+
+* **`R = double`** (the default): one system, as before. This is also the GPU type, with one system per thread.
+* **A pack type such as `snls::simd::pack<N>`:** `N` independent systems ("lanes") solved in lockstep on the CPU, with SIMD instructions. Each lane runs exactly the iteration of the one-system solver. A lane that has converged or failed keeps its state while the others continue, and the solve ends when no lane is still iterating.
+
+## The value-type layer (`SNLS_value_type.h`)
+
+Code written for both cases never branches on a per-system value; it uses masks instead:
+
+| function | for `double` | for a pack |
+|---|---|---|
+| `x > y` | `bool` | `mask_t<R>`, one flag per lane |
+| `select(m, a, b)` | `m ? a : b` | lane-wise blend |
+| `set_where(m, x, v)` | `if (m) x = v;` | assigns the lanes in `m` |
+| `any(m)`, `all(m)` | `m` | reductions over the lanes |
+| `exp_where(m, x)`, `log_where(m, x)`, `pow_where(m, x, y)` | the function if `m` | evaluates only the lanes in `m` |
+| `lane(x, l)`, `set_lane(x, l, v)`, `mask_lane(m, l)` | the value | one lane |
+| `lanes_of<R>()`, `is_scalar_value<R>()` | 1, true | `N`, false |
+
+A per-system branch is written as `const auto m = (x > y); if (any(m)) { ... set_where(m, result, value); }`. For `double` this is exactly the original `if (x > y) { result = value; }`, so the one-system code (CPU and GPU) is unchanged. Code that only makes sense for one system goes in `if constexpr (is_scalar_value<R>())`. A new value type is added by specializing `value_traits` and `mask_traits`, as `SNLS_pack.h` does.
+
+## The pack type (`SNLS_pack.h`)
+
+`snls::simd::pack<N>` is a plain `double v[N]` with element-wise operators, comparisons that return `pack_mask<N>`, and the common math functions (`exp`, `log`, `pow`, `sqrt`, `fmin`, `fmax`, ...). The math functions call the scalar C functions lane by lane; call them unqualified (`exp(x)`, not `std::exp`), so that argument-dependent lookup finds the pack overloads.
+
+The pack type is standard C++17: no vector extensions, no intrinsics, no OpenMP. The compiler vectorizes the lane loops on its own. Two macros help it:
+
+* **`SNLS_VT_INLINE`** force-inlines the small helpers.
+* **`SNLS_PACK_LANES`** precedes each lane loop. For gcc it is `#pragma GCC unroll 1`, which keeps gcc's early unroller from flattening the lane loops before vectorization; it is empty for all other compilers.
+
+Packs are meant for host code. GPU code uses `double`, one system per thread.
+
+## The solvers on a value type
+
+* **`SNLSTrDlDenseG<CRJ, nDim, R>`:** for a pack, the problem provides `mask_t<R> computeRJ(R* r, R* J, const R* x)`. Results per lane: `getConverged()`, `getStatus(l)`, `getNFEvals(l)`. `solve(active)` solves only the lanes in a mask.
+* **`NewtonBB<CFJ, R, Step>`:** for a pack, the function object provides `mask_t<R> computeFJ(R& f, R& J, const R& x)`. It may instead take the lanes that need a value, `computeFJ(f, J, x, active)`, so that expensive functions are evaluated for those lanes only. `solve(x, xl, xh, fl, fh)` takes the function values at the bracket ends when the caller already knows them. The `Step` policy (`NewtonBBStep`) chooses the iteration inside the bracket:
+  * **`safeguarded`** (the default): the classic safeguarded Newton iteration. It bisects when the Newton step leaves the bracket or does not halve the step of two iterations ago.
+  * **`newtonFirst`:** takes the Newton step whenever it stays strictly inside the bracket, and bisects otherwise. That is less work per iteration (one lane reduction), which helps packs most. It is meant for smooth, monotone functions, since it drops the step-halving safeguard.
+
 # BUILDING
 
 The build system is cmake-based.
@@ -58,6 +99,9 @@ Dependencies:
 * blt -- required
   - https://github.com/LLNL/blt
   - in cmake invocation specify location with `-DBLT_SOURCE_DIR`
+
+Optional:
+* `-DENABLE_PACK_VECTOR_MATH=ON` (off by default): lets the pack type's `exp`, `log` and `pow` use the compiler's vector math library by computing all lanes at once. The pack math is compiled in the codes that use SNLS, so the compiler flags and the library are attached to the `snls` target and passed on to them. Currently supported for CPU builds with Clang on Linux (glibc's libmvec: `-fveclib=libmvec -fno-math-errno`). Other compilers and GPU builds ignore the option with a warning.
 
 # TESTING
 

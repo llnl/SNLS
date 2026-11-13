@@ -14,7 +14,7 @@
  * Masks hold one 64-bit integer per lane (0 or ~0), the same width as a
  * double lane: comparisons then map to one vector compare, select to one
  * blend and any/all to one mask reduction. (A bool per lane costs a widen
- * and a narrow around every blend: 5-15% slower with gcc and clang, S5.)
+ * and a narrow around every blend, which is measurably slower.)
  *
  * Math functions are the global-namespace C functions (::exp, ::pow, ...)
  * called lane by lane, as in the rest of SNLS/ExaCMech (not std::, which
@@ -147,7 +147,7 @@ template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pack_select(const pack_mask
 {
    pack<N> r;
    // bitwise blend through the integer representation: gcc keeps this in
-   // vector registers where a ?: on the lanes was partly scalarized (S5)
+   // vector registers where a ?: on the lanes was partly scalarized
    SNLS_PACK_LANES for (int i = 0; i < N; ++i) {
       std::int64_t ia, ib;
       std::memcpy(&ia, &a.v[i], sizeof(double));
