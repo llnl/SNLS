@@ -220,7 +220,7 @@ snls::mask_t<R> SNLS_LUP_DecomposeDenseV
       for (int k = i; k < n; ++k) {
          const R absa = fabs(a[k * n + i]);
          const auto bigger = (absa > maxa);
-         if constexpr (snls::lanes_of<R>() == 1) {
+         if constexpr (snls::is_scalar_value<R>()) {
             if (snls::mask_lane(bigger, 0)) { maxa = absa; imax = k; }
          }
          else {
@@ -233,7 +233,7 @@ snls::mask_t<R> SNLS_LUP_DecomposeDenseV
          return ok;
       }
       // swap rows i and imax
-      if constexpr (snls::lanes_of<R>() == 1) {
+      if constexpr (snls::is_scalar_value<R>()) {
          // one point: swap with the pivot row directly (a masked loop over
          // the candidate rows, as below, costs a GPU kernel ~600 bytes of
          // stack frame)
