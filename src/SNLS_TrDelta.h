@@ -29,51 +29,6 @@ struct TrDeltaInput {
 class TrDeltaControl
 {
 public:
-   /**
-    * Decrease delta after a rejected step so that the retried step differs.
-    *
-    * A rejected step is retried from the same x with the same Newton step. If
-    * the rejected step was the full Newton step (took_full) and delta is still
-    * >= normfull afterwards, the full Newton step still fits in the trust
-    * region and the retry would be the identical step: same residual, same
-    * rejection, one wasted residual/Jacobian evaluation. decrDelta's took_full
-    * branch uses the geometric mean of delta and normfull, so one call does
-    * not guarantee delta < normfull. This keeps decreasing until it does (or
-    * deltaMin is reached), which lands on the same delta the wasted retries
-    * would have produced. The loop terminates: repeated took_full decreases
-    * converge to xiDecDelta^2 * normfull < normfull.
-    *
-    * Only valid for solvers whose retry reuses the same Newton step (the
-    * Jacobian is unchanged by a rejection), e.g. SNLSTrDlDenseG and its batch
-    * version. Not for SNLSHybrdTrDLDenseG, which updates its Jacobian
-    * approximation from the rejected trial, so its retry is a different step.
-    *
-    * Ported from ExaConstit's trust-region solver (TrDeltaControl::UpdateDelta).
-    */
-   /// Value-type form of decrDeltaPastFullStep for the points in m (see
-   /// SNLS_value_type.h); returns the points that stayed above deltaMin.
-   template<class R>
-   __snls_hdev__
-   snls::mask_t<R> decrDeltaPastFullStepV(const snls::mask_t<R>& m, void* strm, R& delta, const R& normfull,
-                                          const snls::mask_t<R>& took_full) const
-   {
-      snls::mask_t<R> success = snls::all_lanes<R>();
-      snls::mask_t<R> loop = m && took_full;
-      while (true) {
-         loop = loop && success && (delta >= normfull);
-         if (!snls::any(loop)) { break; }
-         success = snls::merge_mask(loop, this->decrDeltaV<R>(loop, strm, delta, normfull, took_full), success);
-      }
-      return success;
-   }
-
-   /// one point (double): decrDeltaPastFullStepV for the one lane
-   __snls_hdev__
-   bool decrDeltaPastFullStep(void* strm, double& delta, double normfull, bool took_full) const
-   {
-      return decrDeltaPastFullStepV<double>(true, strm, delta, normfull, took_full);
-   }
-
    __snls_hdev__
    TrDeltaControl() :
       _xiLG(0.75),
@@ -118,16 +73,16 @@ public:
                               const snls::mask_t<R>& took_full) const
    {
       using snls::any; using snls::set_where;
-      const auto full = m && took_full;
-      if ( any(full) )
+      const auto fullStep = m && took_full;
+      if ( any(fullStep) )
       {
          R tempa = delta    * _xiDecDelta ;
          R tempb = normfull * _xiDecDelta ;
-         set_where(full, delta, sqrt( tempa*tempb ));
+         set_where(fullStep, delta, sqrt( tempa*tempb ));
       }
-      const auto part = m && !took_full;
-      if ( any(part) )
-         set_where(part, delta, delta * _xiDecDelta);
+      const auto partialStep = m && !took_full;
+      if ( any(partialStep) )
+         set_where(partialStep, delta, delta * _xiDecDelta);
 
       const auto low = m && (delta < _deltaMin);
       if ( any(low) )
@@ -151,6 +106,50 @@ public:
    bool decrDelta([[maybe_unused]] void *strm, double &delta, double normfull, bool took_full) const
    {
       return decrDeltaV<double>(true, strm, delta, normfull, took_full);
+   }
+
+   /// Value-type form of decrDeltaPastFullStep for the points in m; returns
+   /// the points that stayed above deltaMin.
+   template<class R>
+   __snls_hdev__
+   snls::mask_t<R> decrDeltaPastFullStepV(const snls::mask_t<R>& m, void* strm, R& delta, const R& normfull,
+                                          const snls::mask_t<R>& took_full) const
+   {
+      snls::mask_t<R> success = snls::all_lanes<R>();
+      snls::mask_t<R> loop = m && took_full;
+      while (true) {
+         loop = loop && success && (delta >= normfull);
+         if (!snls::any(loop)) { break; }
+         success = snls::merge_mask(loop, this->decrDeltaV<R>(loop, strm, delta, normfull, took_full), success);
+      }
+      return success;
+   }
+
+   /**
+    * @brief Decrease delta after a rejected step so that the retried step differs.
+    *
+    * A rejected step is retried from the same x with the same Newton step. If
+    * the rejected step was the full Newton step (took_full) and delta is still
+    * >= normfull afterwards, the full Newton step still fits in the trust
+    * region and the retry would be the identical step: same residual, same
+    * rejection, one wasted residual/Jacobian evaluation. decrDelta's took_full
+    * branch uses the geometric mean of delta and normfull, so one call does
+    * not guarantee delta < normfull. This keeps decreasing until it does (or
+    * deltaMin is reached), which lands on the same delta the wasted retries
+    * would have produced. The loop terminates: repeated took_full decreases
+    * converge to xiDecDelta^2 * normfull < normfull.
+    *
+    * Only valid for solvers whose retry reuses the same Newton step (the
+    * Jacobian is unchanged by a rejection), e.g. SNLSTrDlDenseG and its batch
+    * version. Not for SNLSHybrdTrDLDenseG, which updates its Jacobian
+    * approximation from the rejected trial, so its retry is a different step.
+    *
+    * Ported from ExaConstit's trust-region solver (TrDeltaControl::UpdateDelta).
+    */
+   __snls_hdev__
+   bool decrDeltaPastFullStep(void* strm, double& delta, double normfull, bool took_full) const
+   {
+      return decrDeltaPastFullStepV<double>(true, strm, delta, normfull, took_full);
    }
 
    /// Value-type form of incrDelta for the points in m
@@ -211,6 +210,7 @@ public:
       {
          const auto atMax = zeroPred && (delta >= _deltaMax);
          if ( any(atMax) ) {
+            // things are going badly enough that the solver should probably stop
 #ifdef __snls_host_only__
             if constexpr (snls::is_scalar_value<R>()) {
                if (strm) { *((std::ostream *) strm) << "predicted change is zero and delta at max" << std::endl; }
@@ -218,14 +218,15 @@ public:
 #endif
             success = success && !atMax ;
          }
-         const auto force = zeroPred && !atMax;
-         if ( any(force) ) {
+         const auto forceIncrease = zeroPred && !atMax;
+         if ( any(forceIncrease) ) {
 #ifdef __snls_host_only__
             if constexpr (snls::is_scalar_value<R>()) {
                if (strm) { *((std::ostream *) strm) << "predicted change is zero, forcing delta larger" << std::endl; }
             }
 #endif
-            set_where(force, delta, fmin( delta * _xiForcedIncDelta, R(_deltaMax) ));
+            set_where(forceIncrease, delta, fmin( delta * _xiForcedIncDelta, R(_deltaMax) ));
+            // ierr = IERR_UPD_DELTA_PRZ_p; // do not report this as a failure
          }
       }
       const auto nonzeroPred = m && !(pred_change == 0e0);
@@ -252,7 +253,9 @@ public:
          }
       } // pred_change == 0
 
-      // reject the step when the residual increased
+      // residual increasing, need to reject solution
+      // (have already decreased delta, rho < 0); do not make this >= , may
+      // have res and res_0 both zero and that is ok
       const snls::mask_t<R> increased = _rejectResIncrease ? snls::mask_t<R>( actual_change > 0e0 ) : snls::no_lanes<R>();
       reject = merge_mask(m, increased, reject);
 

@@ -513,8 +513,8 @@ class SNLSTrDlDenseG_Batch
                                       double* const       newton  ) {
 #if HAVE_LAPACK && SNLS_USE_LAPACK && defined(__snls_host_only__)
          // This version of the Newton solver uses the LAPACK solver DGETRF() and DGETRS()
-         // 
-         // Note that we can replace this with a custom function if there are performance 
+         //
+         // Note that we can replace this with a custom function if there are performance
          // specializations (say for a known fixed system size)
          // row-major storage
          const char trans = 'T';
@@ -533,7 +533,7 @@ class SNLSTrDlDenseG_Batch
          }
 
          for (int iX = 0; iX < _nDim; ++iX) {
-            newton[iX] = - r[iX] ; 
+            newton[iX] = - r[iX] ;
          }
 
          int nRHS=1; info=0;

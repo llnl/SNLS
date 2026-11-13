@@ -14,7 +14,7 @@
  * Masks hold one 64-bit integer per lane (0 or ~0), the same width as a
  * double lane: comparisons then map to one vector compare, select to one
  * blend and any/all to one mask reduction. (A bool per lane costs a widen
- * and a narrow around every blend, which is measurably slower.)
+ * and a narrow around every blend.)
  *
  * Math functions are the global-namespace C functions (::exp, ::pow, ...)
  * called lane by lane, as in the rest of SNLS/ExaCMech (not std::, which
@@ -57,23 +57,13 @@
 namespace snls {
 namespace simd {
 
-/// lanes of a full-width double pack, from the ISA macros the compiler
-/// defines (all of gcc, clang, icx, MSVC and CCE define __AVX__ etc. or
-/// the ARM equivalents when the ISA is enabled); 2 otherwise
-constexpr int pack_native_lanes()
-{
-#if defined(__AVX512F__)
-   return 8;
-#elif defined(__AVX__)
-   return 4;
-#else
-   return 2; // SSE2, NEON, or unknown
-#endif
-}
-
-using mask_lane_t = std::int64_t;  // 0 or -1 (all bits set), as wide as a double
-#define SNLS_MASK_TRUE std::int64_t(-1)
-#define SNLS_MASK_FALSE std::int64_t(0)
+/// The integer that stores one lane's flag of a pack_mask: 0 or -1 (all bits
+/// set), as wide as a double lane
+using mask_word_t = std::int64_t;
+/// A set flag (all bits set)
+constexpr mask_word_t mask_true = -1;
+/// A clear flag
+constexpr mask_word_t mask_false = 0;
 
 /// alignment of a pack: its full size for 2/4/8 lanes, so a pack maps to one
 /// vector register and loads/stores of it are aligned. Packs are meant for
@@ -88,16 +78,18 @@ template<int N> constexpr std::size_t pack_align() { return (N == 2 || N == 4 ||
 /// lanes' width (all bits set or clear) so a select is a bitwise blend
 template<int N>
 struct alignas(pack_align<N>()) pack_mask {
-   mask_lane_t v[N];   ///< per lane: SNLS_MASK_TRUE or SNLS_MASK_FALSE
+   mask_word_t v[N];   ///< per lane: mask_true or mask_false
    __snls_hdev__ SNLS_VT_INLINE pack_mask() = default;
    /// every lane set to b
-   __snls_hdev__ SNLS_VT_INLINE explicit pack_mask(bool b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] = b ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } }
+   __snls_hdev__ SNLS_VT_INLINE explicit pack_mask(bool b) { SNLS_PACK_LANES for (int i = 0; i < N; ++i) { v[i] = b ? mask_true : mask_false; } }
    /// lane l's flag
-   __snls_hdev__ SNLS_VT_INLINE bool operator[](int l) const { return v[l] != SNLS_MASK_FALSE; }
+   __snls_hdev__ SNLS_VT_INLINE bool operator[](int l) const { return v[l] != mask_false; }
    /// set lane l's flag to b
-   __snls_hdev__ SNLS_VT_INLINE void set(int l, bool b) { v[l] = b ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; }
+   __snls_hdev__ SNLS_VT_INLINE void set(int l, bool b) { v[l] = b ? mask_true : mask_false; }
 };
 
+/// N doubles, one per lane, processed element-wise; double operands are
+/// broadcast (see the file comment)
 template<int N>
 struct alignas(pack_align<N>()) pack {
    double v[N];
@@ -126,9 +118,9 @@ template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> operator-(const pack<N>& a)
 
 // comparisons give a lane mask
 #define SNLS_PACK_CMP(OP) \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, const pack<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b.v[i]) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; } \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, double b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; } \
-   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(double a, const pack<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a OP b.v[i]) ? SNLS_MASK_TRUE : SNLS_MASK_FALSE; } return r; }
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, const pack<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b.v[i]) ? mask_true : mask_false; } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(const pack<N>& a, double b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a.v[i] OP b) ? mask_true : mask_false; } return r; } \
+   template<int N> __snls_hdev__ SNLS_VT_INLINE pack_mask<N> operator OP(double a, const pack<N>& b) { pack_mask<N> r; SNLS_PACK_LANES for (int i = 0; i < N; ++i) { r.v[i] = (a OP b.v[i]) ? mask_true : mask_false; } return r; }
 SNLS_PACK_CMP(<)
 SNLS_PACK_CMP(<=)
 SNLS_PACK_CMP(>)
@@ -157,13 +149,19 @@ template<int N> __snls_hdev__ SNLS_VT_INLINE pack<N> pack_select(const pack_mask
    }
    return r;
 }
+/// true if any lane of m is set
 template<int N> __snls_hdev__ SNLS_VT_INLINE bool pack_any(const pack_mask<N>& m)
 {
-   std::int64_t r = 0; for (int l = 0; l < N; ++l) { r |= m.v[l]; } return r != 0;
+   mask_word_t r = mask_false;
+   for (int l = 0; l < N; ++l) { r |= m.v[l]; }
+   return r != mask_false;
 }
+/// true if every lane of m is set
 template<int N> __snls_hdev__ SNLS_VT_INLINE bool pack_all(const pack_mask<N>& m)
 {
-   std::int64_t r = -1; for (int l = 0; l < N; ++l) { r &= m.v[l]; } return r != 0;
+   mask_word_t r = mask_true;
+   for (int l = 0; l < N; ++l) { r &= m.v[l]; }
+   return r != mask_false;
 }
 
 // element-wise functions. fmin/fmax are written as compare + select (the

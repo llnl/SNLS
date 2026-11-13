@@ -83,7 +83,7 @@ template<class R> using index_t = typename value_traits<R>::index;
 template<class R> constexpr int lanes_of() { return value_traits<R>::lanes; }
 /// true for the plain scalar type (double): code that needs a double (I/O,
 /// calls into double-only interfaces) tests this, not lanes_of<R>() == 1
-/// (a one-lane type can still be a different type, e.g. a GPU warp lane)
+/// (a one-lane pack is still a pack type)
 template<class R> constexpr bool is_scalar_value() { return std::is_same<R, double>::value; }
 
 template<class R>

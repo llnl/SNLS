@@ -112,12 +112,13 @@ void doglegV(const snls::mask_t<R>& active,
              R &pred_resid,
              snls::mask_t<R> &use_nr,
 #ifdef __snls_host_only__
-            std::ostream* _os
+             std::ostream* _os
 #else
-            [[maybe_unused]] char* _os
+             [[maybe_unused]] char* _os
 #endif
-            ) {
+             ) {
    using snls::any; using snls::select; using snls::set_where;
+   // No need to do any other calculations if this condition is true
    use_nr = ( nr_norm <= delta );
    const auto newton = active && use_nr;
    if ( any(newton) ) {
@@ -178,12 +179,24 @@ void doglegV(const snls::mask_t<R>& active,
                qa += p_iX * p_iX;
                qb += p_iX * grad[iX];
             }
-            // Previously had qb = -qb but that's equal to the below
+            // Previously qb = (-p^t g / ||g||) * alpha * ||g|| * 2.0
+            // However, we can see that this simplifies a bit and also with the beta term
+            // down below we there's a common factor of 2.0 that we can eliminate from everything
             qb *= alpha;
+            // qc and beta depend on delta
+            //
             const R qc = norm_s_sd_opt * norm_s_sd_opt - delta * delta;
             beta = (qb + sqrt(qb * qb - qa * qc)) / qa;
          }
-         beta = fmax(R(0.0), fmin(R(1.0), beta)) ;
+#if defined(SNLS_DEBUG) && defined(SNLS_EXTRA_DEBUG_CHECKS)
+         if ( any(leg2 && (beta > 1.0 || beta < 0.0)) ) {
+            SNLS_FAIL(__func__, "beta not in [0,1]") ;
+         }
+#endif
+         beta = fmax(R(0.0), fmin(R(1.0), beta)) ; // to deal with any roundoff
+
+         // delx[iX] = alpha*ngrad[iX] + beta*p[iX] = beta*nrStep[iX] - (1.0-beta)*alpha*grad[iX]
+         //
          {
             const R omb  = 1.0 - beta;
             const R omba = omb * alpha;
@@ -202,6 +215,7 @@ void doglegV(const snls::mask_t<R>& active,
 #endif
       }
    }
+   // update x here to keep in line with batch version
    for (int iX = 0; iX < nDim; iX++) {
       set_where(active, x[iX], x[iX] + delx[iX]);
    }
@@ -239,15 +253,17 @@ void snls_swap(T& v1, T& v2) {
    const T v3(v1); v1 = v2; v2 = v3;
 }
 
-/// IdenticalRetry: true for solvers whose retry after a rejection reuses the
-/// same Newton step (SNLSTrDlDenseG). Then a rejected full Newton step is
-/// followed by enough delta decreases that the retry actually differs (see
-/// TrDeltaControl::decrDeltaPastFullStep). False keeps the original
-/// behavior, which SNLSHybrdTrDLDenseG needs.
-/// Value-type form of updateDelta for the points in m (see
-/// SNLS_value_type.h): converged and failed (deltaFailure) are set for the
-/// points that converge or fail here; for one point (double) these are the
-/// original operations.
+/**
+ * @brief Value-type form of updateDelta for the points in m (see
+ * SNLS_value_type.h): converged and failed (deltaFailure) are set for the
+ * points that converge or fail here; for one point (double) these are the
+ * original operations.
+ * @tparam IdenticalRetry true for solvers whose retry after a rejection reuses
+ * the same Newton step (SNLSTrDlDenseG). Then a rejected full Newton step is
+ * followed by enough delta decreases that the retry actually differs (see
+ * TrDeltaControl::decrDeltaPastFullStep). False keeps the original behavior,
+ * which SNLSHybrdTrDLDenseG needs.
+ */
 template<int nDim, bool IdenticalRetry, class R>
 __snls_hdev__
 inline
@@ -298,6 +314,10 @@ void updateDeltaV(const snls::mask_t<R>& m,
       }
 #endif
       // could also check other things here, e.g. the gradient
+      //
+      // allow to exit now, may have forced one iteration anyway, in which
+      // case the delta update can do funny things if the residual was
+      // already very small
       const auto conv = evalOk && ( res < tolerance );
       if ( any(conv) ) {
 #ifdef __snls_host_only__
@@ -324,12 +344,9 @@ void updateDeltaV(const snls::mask_t<R>& m,
    }
 }
 
-/// IdenticalRetry: true for solvers whose retry after a rejection reuses the
-/// same Newton step (SNLSTrDlDenseG). Then a rejected full Newton step is
-/// followed by enough delta decreases that the retry actually differs (see
-/// TrDeltaControl::decrDeltaPastFullStep). False keeps the original
-/// behavior, which SNLSHybrdTrDLDenseG needs.
-template<int nDim, bool IdenticalRetry = false>
+/// One system (double): updateDeltaV without the identical-retry decrease
+/// (SNLSHybrdTrDLDenseG: its retry uses an updated Jacobian)
+template<int nDim>
 __snls_hdev__
 inline
 void updateDelta(const TrDeltaControl* const deltaControl,
@@ -353,8 +370,8 @@ void updateDelta(const TrDeltaControl* const deltaControl,
                  )
 {
    bool isConverged = false, isFailed = false;
-   updateDeltaV<nDim, IdenticalRetry, double>(true, deltaControl, residual, res_0, pred_resid, nr_norm, tolerance,
-                                              use_nr, rjSuccess, delta, res, rhoLast, reject_prev, isConverged, isFailed, os);
+   updateDeltaV<nDim, false, double>(true, deltaControl, residual, res_0, pred_resid, nr_norm, tolerance,
+                                     use_nr, rjSuccess, delta, res, rhoLast, reject_prev, isConverged, isFailed, os);
    if ( isFailed ) { status = SNLSStatus_t::deltaFailure; }
    else if ( isConverged ) { status = SNLSStatus_t::converged; }
 } // end update delta

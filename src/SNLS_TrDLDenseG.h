@@ -56,7 +56,9 @@ namespace snls {
 // the iteration of the one-system solver, a lane that has converged or
 // failed keeps its state while the others continue, and the solve ends
 // when no lane is still iterating. The CRJ then provides
-//    mask_t<R> computeRJ( R* const r, R* const J, const R* const x ) ;
+//    computeRJ( R* const r, R* const J, const R* const x ) ;
+// returning mask_t<R> (the lanes whose evaluation succeeded) or bool (applied
+// to every lane).
 // and the per-lane results are read with the lane arguments of the getters.
 //
 // TODO ...*** specialize to N=1 case, and N=2 also?
@@ -108,7 +110,7 @@ class SNLSTrDlDenseG
       __snls_hdev__ R       getDelta  () const { return(_delta  ); }
       __snls_hdev__ R       getRes    () const { return(_res    ); }
       __snls_hdev__ int     getNIters (int l = 0) const { return(_nIters[l] ); }
-      __snls_hdev__ SNLSStatus_t getStatus(int l = 0) const { return(_status[l] ); }
+      __snls_hdev__ SNLSStatus_t getStatus (int l = 0) const { return(_status[l] ); }
       /// the lanes that converged in the last solve (for double: converged)
       __snls_hdev__ mask    getConverged() const { return(_converged ); }
 
@@ -207,7 +209,12 @@ class SNLSTrDlDenseG
             if (any(initFail)) {
                setStatus(initFail, initEvalFailure);
                active = active && rjSuccess;
-               if (!any(active)) { _delta = delta; _res = res; _rhoLast = rhoLast; return _converged; }
+               if (!any(active)) {
+                  _delta = delta;
+                  _res = res;
+                  _rhoLast = rhoLast;
+                  return _converged;
+               }
             }
          }
          set_where(active, res, snls::linalg::norm<_nDim>(residual));
@@ -242,10 +249,10 @@ class SNLSTrDlDenseG
                // one system: fresh is true here, so the results go straight
                // into grad and nrStep (temporaries cost GPU stack); a pack
                // keeps the old values in the lanes that are not fresh
-               constexpr bool one = is_scalar_value<R>();
-               R gTmp[one ? 1 : _nDim], newtonTmp[one ? 1 : _nDim];
-               R* const g = one ? grad : gTmp;
-               R* const newton = one ? nrStep : newtonTmp;
+               constexpr bool single_system = is_scalar_value<R>();
+               R gTmp[single_system ? 1 : _nDim], newtonTmp[single_system ? 1 : _nDim];
+               R* const g = single_system ? grad : gTmp;
+               R* const newton = single_system ? nrStep : newtonTmp;
                snls::linalg::matTVecMult<_nDim, _nDim>(Jacobian, residual, g);
                {
                   R ntemp[_nDim] ;
@@ -253,7 +260,7 @@ class SNLSTrDlDenseG
                   set_where(fresh, Jg_2, snls::linalg::dotProd<_nDim>(ntemp, ntemp));
                }
                const mask sol_stat = this->computeNewtonStep( Jacobian, residual, newton, fresh );
-               if constexpr (!one) {
+               if constexpr (!single_system) {
                   for (int iX = 0; iX < _nDim; ++iX) {
                      set_where(fresh, grad[iX], g[iX]);
                      set_where(fresh, nrStep[iX], newton[iX]);
@@ -283,7 +290,7 @@ class SNLSTrDlDenseG
             {
                const mask rjSuccess = this->computeRJ(residual, Jacobian, active) ; // at _x
                mask conv = no_lanes<R>(), fail = no_lanes<R>();
-               snls::updateDeltaV<_nDim, true, R>(active, _deltaControl, residual, res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
+               snls::updateDeltaV<_nDim, /*IdenticalRetry=*/true, R>(active, _deltaControl, residual, res_0, pred_resid, nr_norm, _tolerance, use_nr, rjSuccess,
                                                   delta, res, rhoLast, reject_prev, conv, fail, _os);
                if (any(conv || fail)) {
                   setStatus(fail, SNLSStatus_t::deltaFailure);
@@ -309,7 +316,9 @@ class SNLSTrDlDenseG
 
          } // iter < _maxIter
 
-         _delta = delta; _res = res; _rhoLast = rhoLast; 
+         _delta = delta;
+         _res = res;
+         _rhoLast = rhoLast;
          return _converged ;
 
       }

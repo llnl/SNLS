@@ -71,7 +71,7 @@ Code written for both cases never branches on a per-system value; it uses masks 
 | `lane(x, l)`, `set_lane(x, l, v)`, `mask_lane(m, l)` | the value | one lane |
 | `lanes_of<R>()`, `is_scalar_value<R>()` | 1, true | `N`, false |
 
-A per-system branch is written as `const auto m = (x > y); if (any(m)) { ... set_where(m, result, value); }`. For `double` this is exactly the original `if (x > y) { result = value; }`, so the one-system code (CPU and GPU) is unchanged. Code that only makes sense for one system goes in `if constexpr (is_scalar_value<R>())`. A new value type is added by specializing `value_traits` and `mask_traits`, as `SNLS_pack.h` does.
+A per-system branch is written as `const auto m = (x > y); if (any(m)) { ... set_where(m, result, value); }`. For `double` this is exactly the original `if (x > y) { result = value; }`, so the one-system code (CPU and GPU) is unchanged. Code that only makes sense for one system goes in `if constexpr (is_scalar_value<R>())`. A new value type is added by specializing `value_traits` and `mask_traits`, as `SNLS_pack.h` does. Functions with the suffix `V` (`doglegV`, `updateDeltaV`, `SNLS_LUP_SolveV`, `SNLS_LUP_SolveXV`, `SNLS_LUP_DecomposeDenseV`, ...) are the value-type forms: templates on `R` that take a lane mask where needed. The unsuffixed names are the `double` forms and call them.
 
 ## The pack type (`SNLS_pack.h`)
 
@@ -86,7 +86,7 @@ Packs are meant for host code. GPU code uses `double`, one system per thread.
 
 ## The solvers on a value type
 
-* **`SNLSTrDlDenseG<CRJ, nDim, R>`:** for a pack, the problem provides `mask_t<R> computeRJ(R* r, R* J, const R* x)`. Results per lane: `getConverged()`, `getStatus(l)`, `getNFEvals(l)`. `solve(active)` solves only the lanes in a mask.
+* **`SNLSTrDlDenseG<CRJ, nDim, R>`:** for a pack, the problem provides `computeRJ(R* r, R* J, const R* x)`, returning `mask_t<R>` (the lanes whose evaluation succeeded) or `bool` (applied to every lane). Results per lane: `getConverged()`, `getStatus(l)`, `getNFEvals(l)`. `solve(active)` solves only the lanes in a mask.
 * **`NewtonBB<CFJ, R, Step>`:** for a pack, the function object provides `mask_t<R> computeFJ(R& f, R& J, const R& x)`. It may instead take the lanes that need a value, `computeFJ(f, J, x, active)`, so that expensive functions are evaluated for those lanes only. `solve(x, xl, xh, fl, fh)` takes the function values at the bracket ends when the caller already knows them. The `Step` policy (`NewtonBBStep`) chooses the iteration inside the bracket:
   * **`safeguarded`** (the default): the classic safeguarded Newton iteration. It bisects when the Newton step leaves the bracket or does not halve the step of two iterations ago.
   * **`newtonFirst`:** takes the Newton step whenever it stays strictly inside the bracket, and bisects otherwise. That is less work per iteration (one lane reduction), which helps packs most. It is meant for smooth, monotone functions, since it drops the step-halving safeguard.

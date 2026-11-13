@@ -37,6 +37,17 @@ template<typename CFJ, class R>
 struct has_computeFJ_masked<CFJ, R, std::void_t<decltype(std::declval<CFJ&>().computeFJ(
    std::declval<R&>(), std::declval<R&>(), std::declval<const R&>(), std::declval<const mask_t<R>&>()))>> : std::true_type {};
 
+/// The iteration NewtonBB uses inside the bracket.
+///  - safeguarded (default): the classic safeguarded Newton (as in Numerical
+///    Recipes' rtsafe): bisect when the Newton step leaves the bracket or
+///    does not halve the step of two iterations ago.
+///  - newtonFirst: take the Newton step whenever it stays strictly inside the
+///    bracket, bisect otherwise. Less work per iteration (one lane reduction),
+///    which matters most for packs. It drops the step-halving safeguard, so a
+///    function whose Newton steps creep (e.g. near a multiple root) can need
+///    more iterations; meant for smooth monotone functions.
+enum class NewtonBBStep { safeguarded, newtonFirst };
+
 // 1D Newton solver, with bounding/bisection checks
 //
 // Value type R (see SNLS_value_type.h): with R = double (the default) this
@@ -51,16 +62,6 @@ struct has_computeFJ_masked<CFJ, R, std::void_t<decltype(std::declval<CFJ&>().co
 // used, so expensive functions can be evaluated for those lanes only),
 //    mask_t<R> computeFJ( R& f, R& J, const R& x, const mask_t<R>& active ) ;
 //
-/// The iteration NewtonBB uses inside the bracket.
-///  - safeguarded (default): the classic safeguarded Newton (as in Numerical
-///    Recipes' rtsafe): bisect when the Newton step leaves the bracket or
-///    does not halve the step of two iterations ago.
-///  - newtonFirst: take the Newton step whenever it stays strictly inside the
-///    bracket, bisect otherwise. Less work per iteration (one lane reduction),
-///    which matters most for packs. It drops the step-halving safeguard, so a
-///    function whose Newton steps creep (e.g. near a multiple root) can need
-///    more iterations; meant for smooth monotone functions.
-enum class NewtonBBStep { safeguarded, newtonFirst };
 
 template< typename CFJ, class R = double, NewtonBBStep Step = NewtonBBStep::safeguarded >
 class NewtonBB
@@ -160,11 +161,11 @@ public:
              const mask& m = all_lanes<R>() ) {
 
       {
-         const mask sw = m && (xl > xh);
-         if (any(sw)) {
+         const mask swapBounds = m && (xl > xh);
+         if (any(swapBounds)) {
             const R t = xl;
-            set_where(sw, xl, xh);
-            set_where(sw, xh, t);
+            set_where(swapBounds, xl, xh);
+            set_where(swapBounds, xh, t);
          }
       }
 
@@ -228,20 +229,19 @@ public:
          }
          newH = (newH && !moveL) || moveH;
 
-         // evaluate at the bound each lane moved; for each side the same
-         // update (the former bnd_fnc lambda)
-         const R xe = select(moveH, xh, xl);
-         R fe, Je;
-         const mask okE = computeFJ(fe, Je, xe, act);
+         // evaluate at the bound each lane moved, then apply the same update to each side
+         const R xEval = select(moveH, xh, xl);
+         R fEval, JEval;
+         const mask okEval = computeFJ(fEval, JEval, xEval, act);
 #ifdef __snls_host_only__
          if constexpr (is_scalar_value<R>()) {
             if (this->_os) { *this->_os << "NewtonBB in bounding, have x, f, J : "
-                            << xe << " " <<  fe << " "  << Je << std::endl ; }
+                            << xEval << " " <<  fEval << " "  << JEval << std::endl ; }
          }
 #endif
-         auto side = [&](const mask& mv, R& func, R& x_val, R& x_prev, R& delta, R& delta_x, R& x_other, R& func_other) {
+         auto updateSide = [&](const mask& mv, R& func, R& x_val, R& x_prev, R& delta, R& delta_x, R& x_other, R& func_other) {
             // evaluation failure: try a smaller step (delta_x is as was before)
-            const mask bad = mv && !okE;
+            const mask bad = mv && !okEval;
             if (any(bad)) {
                set_where(bad, x_val, x_prev);
                set_where(bad, delta, delta * 0.1);
@@ -251,24 +251,24 @@ public:
                }
 #endif
             }
-            const mask good = mv && okE;
+            const mask good = mv && okEval;
             if (any(good)) {
                const R func_prev = func;
-               set_where(good, func, fe);
-               const mask conv = good && (fabs(fe) < this->_tol);
-               const mask brk = good && !conv && (func_prev * fe < 0.0);
+               set_where(good, func, fEval);
+               const mask conv = good && (fabs(fEval) < this->_tol);
+               const mask bracketed = good && !conv && (func_prev * fEval < 0.0);
                // bracketed
-               set_where(brk, x_other, x_prev);
-               set_where(brk, func_other, func_prev);
-               const mask cont = good && !conv && !brk;
-               set_where(cont, delta_x, -Je / select(cont, fe, R(1.0)));
-               set_where(cont, delta, delta * this->_boundStepGrowthFactor);
-               found = found || conv || brk;
-               done = done || conv || brk;
+               set_where(bracketed, x_other, x_prev);
+               set_where(bracketed, func_other, func_prev);
+               const mask keepSearching = good && !conv && !bracketed;
+               set_where(keepSearching, delta_x, -JEval / select(keepSearching, fEval, R(1.0)));
+               set_where(keepSearching, delta, delta * this->_boundStepGrowthFactor);
+               found = found || conv || bracketed;
+               done = done || conv || bracketed;
             }
          };
-         side(moveH, fh, xh, xhPrev, delH, dxhi, xl, fl);
-         side(moveL, fl, xl, xlPrev, delL, dxli, xh, fh);
+         updateSide(moveH, fh, xh, xhPrev, delH, dxhi, xl, fl);
+         updateSide(moveL, fl, xl, xlPrev, delL, dxli, xh, fh);
          if ( all(done) ) {
             return found ;
          }
@@ -307,13 +307,7 @@ public:
       for (int l = 0; l < nLanes; ++l) { _status[l] = unset; }
       _converged = no_lanes<R>();
       solveLanes(x, xl, xh);
-      for (int l = 0; l < nLanes; ++l) {
-         if (isConverged(_status[l])) { set_mask_lane(_converged, l, true); }
-      }
-      for (int l = 0; l < nLanes; ++l) {
-         if (!isConverged(_status[l])) { return _status[l]; }
-      }
-      return _status[0];
+      return finishSolve();
    }
 
    /**
@@ -338,6 +332,15 @@ public:
       for (int l = 0; l < nLanes; ++l) { _status[l] = unset; }
       _converged = no_lanes<R>();
       solveLanes(x, xl, xh, &fl, &fh);
+      return finishSolve();
+   }
+
+private:
+   /// After solveLanes: _converged from the lanes' status; returns converged
+   /// if every lane converged, else the status of the first lane that did not
+   __snls_hdev__
+   SNLS_VT_INLINE
+   SNLSStatus_t finishSolve() {
       for (int l = 0; l < nLanes; ++l) {
          if (isConverged(_status[l])) { set_mask_lane(_converged, l, true); }
       }
@@ -346,8 +349,6 @@ public:
       }
       return _status[0];
    }
-
-private:
 
    /// newtonFirst iteration (see NewtonBBStep): x in [xl, xh] with
    /// f(xl) <= 0 <= f(xh), fun and J at x, act the lanes still iterating
@@ -363,25 +364,25 @@ private:
          const mask out = !( (xn > xl) && (xn < xh) );
          const R xnew = select(out, xb, xn);
          if ( j > 10 ) {
-            const mask cb = act && (fabs(xnew - x) < _tolx);
-            if ( any(cb) ) {
-               setStatus(cb, convByBracket);
-               act = act && !cb;
+            const mask convBracket = act && (fabs(xnew - x) < _tolx);
+            if ( any(convBracket) ) {
+               setStatus(convBracket, convByBracket);
+               act = act && !convBracket;
                if ( !any(act) ) { break; }
             }
          }
          set_where(act, x, xnew);
          const mask ok = computeFJ(fun, J, x, act);
          {
-            const mask ef = act && !ok;
-            if ( any(ef) ) {
-               setStatus(ef, evalFailure);
+            const mask evalFailed = act && !ok;
+            if ( any(evalFailed) ) {
+               setStatus(evalFailed, evalFailure);
                act = act && ok;
             }
          }
-         const mask c = act && (fabs(fun) < _tol);
-         conv = conv || c;
-         act = act && !c;
+         const mask convNow = act && (fabs(fun) < _tol);
+         conv = conv || convNow;
+         act = act && !convNow;
          if ( !any(act) ) { break; }
          const mask neg = act && (fun < 0.0);
          set_where(neg, xl, x);
@@ -411,10 +412,10 @@ private:
       R fun, J ;
       {
          const mask ok = computeFJ(fun, J, x, act) ;
-         const mask c = ok && (fabs(fun) < _tol);
+         const mask convNow = ok && (fabs(fun) < _tol);
          setStatus(!ok, initEvalFailure);
-         setStatus(c, converged);
-         act = ok && !c;
+         setStatus(convNow, converged);
+         act = ok && !convNow;
          if ( !any(act) ) {
             return ;
          }
@@ -433,11 +434,11 @@ private:
             const mask bad = act && !ok;
             setStatus(bad, initEvalFailure);
             act = act && ok;
-            const mask c = act && (fabs(fl) < _tol);
-            if ( any(c) ) {
-               set_where(c, x, xl);
-               setStatus(c, converged);
-               act = act && !c;
+            const mask convNow = act && (fabs(fl) < _tol);
+            if ( any(convNow) ) {
+               set_where(convNow, x, xl);
+               setStatus(convNow, converged);
+               act = act && !convNow;
             }
             if ( !any(act) ) {
                return ;
@@ -448,11 +449,11 @@ private:
             const mask bad = act && !ok;
             setStatus(bad, initEvalFailure);
             act = act && ok;
-            const mask c = act && (fabs(fh) < _tol);
-            if ( any(c) ) {
-               set_where(c, x, xh);
-               setStatus(c, converged);
-               act = act && !c;
+            const mask convNow = act && (fabs(fh) < _tol);
+            if ( any(convNow) ) {
+               set_where(convNow, x, xh);
+               setStatus(convNow, converged);
+               act = act && !convNow;
             }
             if ( !any(act) ) {
                return ;
@@ -461,18 +462,18 @@ private:
       }
    
       {
-         const mask nb = act && (fl * fh > 0.0);
-         if ( any(nb) ) {
+         const mask notBracketed = act && (fl * fh > 0.0);
+         if ( any(notBracketed) ) {
             // root is not bracketed
             if ( _unbounded ) {
-               const mask okb = doBoundA(xl, xh, fl, fh, nb) ;
-               const mask bf = nb && !okb;
-               setStatus(bf, bracketFailure);
-               act = act && !bf;
+               const mask okb = doBoundA(xl, xh, fl, fh, notBracketed) ;
+               const mask bracketFailed = notBracketed && !okb;
+               setStatus(bracketFailed, bracketFailure);
+               act = act && !bracketFailed;
             }
             else {
-               setStatus(nb, bracketFailure);
-               act = act && !nb;
+               setStatus(notBracketed, bracketFailure);
+               act = act && !notBracketed;
             }
             if ( !any(act) ) {
                return ;
@@ -483,10 +484,14 @@ private:
       // make xl point at which fl=f(xl) < 0
       //
       {
-         const mask sw = act && (fl > 0.0);
-         if ( any(sw) ) {
-            const R tf = fl; set_where(sw, fl, fh); set_where(sw, fh, tf);
-            const R tx = xl; set_where(sw, xl, xh); set_where(sw, xh, tx);
+         const mask swapBounds = act && (fl > 0.0);
+         if ( any(swapBounds) ) {
+            const R fTmp = fl;
+            set_where(swapBounds, fl, fh);
+            set_where(swapBounds, fh, fTmp);
+            const R xTmp = xl;
+            set_where(swapBounds, xl, xh);
+            set_where(swapBounds, xh, xTmp);
          }
       }
    
@@ -520,25 +525,25 @@ private:
       //
       for ( int j = 0; j < _maxIter; ++j ) {
 
-         const mask bis = act && ( ((x - xh) * J - fun) * ((x - xl) * J - fun) >= 0.0
+         const mask bisect = act && ( ((x - xh) * J - fun) * ((x - xl) * J - fun) >= 0.0
                                    || fabs(2.0 * fun) > fabs(dxold * J) );
-         const mask nwt = act && !bis;
+         const mask newtonStep = act && !bisect;
          set_where(act, dxold, dx);
          {
             // both candidate steps, then a per-lane choice: no branch on the
             // lanes' data (same values as taking one branch per lane)
             const R dxb = ( xh - xl) / 2.0;
-            const R dxn = -fun / select(nwt, J, R(1.0));
+            const R dxn = -fun / select(newtonStep, J, R(1.0));
             const R xb = xl + dxb;
             const R xn = x + dxn;
-            set_where(bis, dx, dxb);
-            set_where(nwt, dx, dxn);
-            set_where(bis, x, xb);
-            set_where(nwt, x, xn);
+            set_where(bisect, dx, dxb);
+            set_where(newtonStep, dx, dxn);
+            set_where(bisect, x, xb);
+            set_where(newtonStep, x, xn);
 #ifdef __snls_host_only__
             if constexpr (is_scalar_value<R>()) {
                if (_os) {
-                  if (bis) { *_os << "NewtonBB doing bisection with dx : " << fabs(dx) << std::endl ; }
+                  if (bisect) { *_os << "NewtonBB doing bisection with dx : " << fabs(dx) << std::endl ; }
                   else { *_os << "NewtonBB trying newton step with dx : " << dx << std::endl ; }
                }
             }
@@ -546,8 +551,8 @@ private:
          }
   
          {
-            const mask cb = (j > 10) ? mask(act && (fabs(dx) < _tolx)) : no_lanes<R>();
-            if ( (j > 10) && any(cb) ) {
+            const mask convBracket = act && (fabs(dx) < _tolx);
+            if ( (j > 10) && any(convBracket) ) {
                //
                // could additionally check (fabs(x) > _tolx) && (fabs(dx) / fabs(x) < _tol) for convergence
                // but that may in some cases be too sloppy
@@ -559,8 +564,8 @@ private:
                   }
                }
 #endif
-               setStatus(cb, convByBracket);
-               act = act && !cb;
+               setStatus(convBracket, convByBracket);
+               act = act && !convBracket;
                if ( !any(act) ) {
                   return ;
                }
@@ -575,9 +580,9 @@ private:
          }
 #endif
          {
-            const mask ef = act && !ok;
-            if ( any(ef) ) {
-               setStatus(ef, evalFailure);
+            const mask evalFailed = act && !ok;
+            if ( any(evalFailed) ) {
+               setStatus(evalFailed, evalFailure);
                act = act && ok;
                if ( !any(act) ) {
                   return ;
@@ -586,8 +591,8 @@ private:
          }
   
          {
-            const mask c = act && (fabs(fun) < _tol);
-            if ( any(c) ) {
+            const mask convNow = act && (fabs(fun) < _tol);
+            if ( any(convNow) ) {
 #ifdef __snls_host_only__
                if constexpr (is_scalar_value<R>()) {
                   if ( _os != nullptr ) {
@@ -595,8 +600,8 @@ private:
                   }
                }
 #endif
-               setStatus(c, converged);
-               act = act && !c;
+               setStatus(convNow, converged);
+               act = act && !convNow;
                if ( !any(act) ) {
                   return ;
                }

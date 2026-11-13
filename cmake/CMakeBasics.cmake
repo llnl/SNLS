@@ -36,8 +36,8 @@ if(USE_LAPACK)
 endif()
 
 # The OpenMP code paths in SNLS (and in codes using SNLS_config.h, e.g.
-# ExaCMech) are guarded by OPENMP_ENABLE, which nothing used to define,
-# so ENABLE_OPENMP builds silently ran the "OpenMP" strategy serially.
+# ExaCMech) are guarded by OPENMP_ENABLE; SNLS_config.h defines it when SNLS is
+# built with ENABLE_OPENMP.
 if(ENABLE_OPENMP)
     set(SNLS_OPENMP "1" CACHE STRING "")
 endif()

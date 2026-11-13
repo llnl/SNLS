@@ -109,7 +109,7 @@ int SNLS_LUP_Decompose
    
          // one reciprocal of the pivot per column, multiplied into each row
          // (one FP64 division per column instead of one per row; same
-         // arithmetic as SNLS_LUP_DecomposeDense)
+         // arithmetic as SNLS_LUP_DecomposeDenseV)
          const double rdi = 1.0 / a[i][i];
          for(int j=(i+1); (j<n); ++j)
          {
@@ -181,10 +181,8 @@ int SNLS_LUP_Solve
  * per column (multiplied into the multipliers and the back substitution)
  * instead of a division per row. The row-pointer version keeps an array of
  * pointers on the stack and turns every element access into a pointer load
- * plus an indirect load.
- * On GPUs that keeps the matrix out of registers and makes the small
- * per-point Newton solves a significant part of a material kernel; the
- * direct-indexed version is noticeably faster there and no slower on CPUs.
+ * plus an indirect load. Indexing the matrix directly, instead of through
+ * an array of row pointers, lets the compiler keep it in registers.
  *
  * @param[in,out] a   n*n row-major matrix, overwritten by its LU factors
  *                    (rows in pivoted order)
@@ -192,11 +190,10 @@ int SNLS_LUP_Solve
  *                    row i; p[n] counts the row swaps
  * @param[out]    rd  n reciprocals of the U diagonal, so the elimination
  *                    and the substitutions multiply instead of divide
- *                    (one FP64 division per column instead of one per
- *                    row; divisions are slow on CPUs and GPUs alike)
+ *                    (one division per column instead of one per row)
  * @param[in]     tol pivot tolerance
- * @return 0 on success, -1 if a pivot is smaller than tol. Unlike the
- *         row-pointer version this does not print; callers report it.
+ * @return the points (lanes) whose pivots were all >= tol (for double: true
+ *         on success). Does not print; callers report failures.
  */
 template<int n, class R>
 __snls_hdev__
@@ -234,9 +231,8 @@ snls::mask_t<R> SNLS_LUP_DecomposeDenseV
       }
       // swap rows i and imax
       if constexpr (snls::is_scalar_value<R>()) {
-         // one point: swap with the pivot row directly (a masked loop over
-         // the candidate rows, as below, costs a GPU kernel ~600 bytes of
-         // stack frame)
+         // one point: swap with the pivot row directly (the masked loop over all
+         // candidate rows below is only needed when the pivot row differs per lane)
          if (imax != i) {
             for (int c = 0; c < n; ++c) {
                const R tmp = a[i * n + c];
@@ -278,31 +274,15 @@ snls::mask_t<R> SNLS_LUP_DecomposeDenseV
    return ok;
 }
 
-/// SNLS_LUP_DecomposeDenseV for one point (double); 0 on success, -1 if a
-/// pivot is smaller than tol.
-template<int n>
-__snls_hdev__
-inline
-int SNLS_LUP_DecomposeDense
-(
-   double* const a  ,
-   int*    const p  ,
-   double* const rd ,
-   double        tol
-)
-{
-   return ::SNLS_LUP_DecomposeDenseV<n>(a, p, rd, tol) ? 0 : -1;
-}
-
 /**
- * @brief Forward/back substitution with factors from SNLS_LUP_DecomposeDense
+ * @brief Forward/back substitution with factors from SNLS_LUP_DecomposeDenseV
  * (a, p and the diagonal reciprocals rd). Bitwise identical to
  * SNLS_LUP_Solve(double**, ...) above. b must not alias x.
  */
 template<int n, class R>
 __snls_hdev__
 inline
-void SNLS_LUP_SubstituteDense
+void SNLS_LUP_SubstituteDenseV
 (
    const R*                const a,
    const snls::index_t<R>* const p,
@@ -323,8 +303,11 @@ void SNLS_LUP_SubstituteDense
    }
 }
 
-/// Solves a x = b (a dense, row-major, overwritten); the points whose
-/// pivots were all >= tol.
+/**
+ * @brief Value-type form of SNLS_LUP_Solve: solves a x = b (a dense, row-major,
+ * overwritten by its factors).
+ * @return the points (lanes) whose pivots were all >= tol
+ */
 template<int n, class R>
 __snls_hdev__
 inline
@@ -339,7 +322,7 @@ snls::mask_t<R> SNLS_LUP_SolveV
    snls::index_t<R> piv[n+1];
    R rd[n];
    const snls::mask_t<R> ok = ::SNLS_LUP_DecomposeDenseV<n>(a, piv, rd, tol);
-   if (snls::any(ok)) { ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, x, b); }
+   if (snls::any(ok)) { ::SNLS_LUP_SubstituteDenseV<n>(a, piv, rd, x, b); }
    return ok;
 }
 
@@ -353,7 +336,7 @@ int SNLS_LUP_Solve
          double        tol=1e-50   ///< error tolerance for degeneracy test
 )
 {
-   // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDense.
+   // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDenseV.
    int err = 0;
    if (x && b && (n>0))
    {
@@ -362,7 +345,7 @@ int SNLS_LUP_Solve
    return(err);
 }
 
-// multi-right-hand-side version of SNLS_LUP_SolveX
+// value-type form of SNLS_LUP_SolveX (multiple right-hand sides)
 // NOTES :
 //	() xb is stored with entries in a given RHS indexing fastest
 // 	() on entry xb is rhs vectors, on exit it is solutions
@@ -386,7 +369,7 @@ snls::mask_t<R> SNLS_LUP_SolveXV
          for (int iX=0; iX<n; ++iX) {
             wrk[iX] = xThis[iX];
          }
-         ::SNLS_LUP_SubstituteDense<n>(a, piv, rd, xThis, wrk);
+         ::SNLS_LUP_SubstituteDenseV<n>(a, piv, rd, xThis, wrk);
       }
    }
    return ok;
@@ -402,7 +385,7 @@ int SNLS_LUP_SolveX
    double        tol=1e-50  ///< error tolerance for degeneracy test
 )
 {
-   // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDense.
+   // Dense (row-pointer-free) path; see SNLS_LUP_DecomposeDenseV.
    int err = 0;
    if (xb && (n>0))
    {
