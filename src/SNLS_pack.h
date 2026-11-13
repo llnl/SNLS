@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "SNLS_config.h"
 #include "SNLS_value_type.h"
 
 
@@ -234,8 +235,9 @@ struct value_traits<simd::pack<N>> {
    /// set lane l of v to x
    __snls_hdev__ static SNLS_VT_INLINE void set(R& v, int l, double x) { v.set(l, x); }
    // exp/log/pow for the lanes in m only (one call per needed lane); with
-   // SNLS_PACK_VECTOR_MATH (for builds whose compiler maps the per-lane
-   // calls to a vector math library) all lanes, on a safe argument outside m
+   // SNLS_PACK_VECTOR_MATH (CMake option ENABLE_PACK_VECTOR_MATH: the compiler
+   // maps the lane loop's calls to a vector math library) all lanes, on a safe
+   // argument outside m
 #if defined(SNLS_PACK_VECTOR_MATH)
    __snls_hdev__ static SNLS_VT_INLINE R exp_where(const mask& m, const R& x) { return exp(simd::pack_select(m, x, R(0.0))); }
    __snls_hdev__ static SNLS_VT_INLINE R log_where(const mask& m, const R& x) { return log(simd::pack_select(m, x, R(1.0))); }

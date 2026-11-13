@@ -72,6 +72,14 @@ blt_add_library(NAME        snls
                 HEADERS     ${SNLS_HEADERS}
                 SOURCES     ${SNLS_SOURCES}
                 SHARED      FALSE)
+
+# ENABLE_PACK_VECTOR_MATH (cmake/CMakeBasics.cmake): the flags and the vector
+# math library go to the codes using SNLS too, which compile the pack math
+if(SNLS_PACK_VECTOR_MATH)
+    separate_arguments(SNLS_PACK_VECTOR_MATH_FLAG_LIST UNIX_COMMAND "${SNLS_PACK_VECTOR_MATH_FLAGS}")
+    blt_add_target_compile_flags(TO snls SCOPE PUBLIC FLAGS ${SNLS_PACK_VECTOR_MATH_FLAG_LIST})
+    target_link_libraries(snls PUBLIC mvec)
+endif()
 #------------------------------------------------------------------------------
 # Install files
 #------------------------------------------------------------------------------

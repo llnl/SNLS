@@ -13,3 +13,5 @@ option(ENABLE_FRUIT "Enable fruit" OFF)
 option(ENABLE_CUDA "Enable CUDA" OFF)
 
 option(ENABLE_OPENMP "Enable openmp" OFF)
+
+option(ENABLE_PACK_VECTOR_MATH "Let the pack type's exp/log/pow use the compiler's vector math library (CPU builds with Clang on Linux: -fveclib=libmvec -fno-math-errno, also applied to codes using SNLS)" OFF)

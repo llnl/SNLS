@@ -42,6 +42,25 @@ if(ENABLE_OPENMP)
     set(SNLS_OPENMP "1" CACHE STRING "")
 endif()
 
+# Optional vector math for the pack type's exp/log/pow (SNLS_pack.h). The pack
+# math lives in headers and is compiled in the codes that use SNLS, so the flags
+# are attached to the snls target and passed on to them (src/CMakeLists.txt).
+# Only compilers with a known mapping get flags; others, and GPU builds, ignore
+# the option with a warning.
+set(SNLS_PACK_VECTOR_MATH_FLAGS "")
+if(ENABLE_PACK_VECTOR_MATH)
+    blt_append_custom_compiler_flag(FLAGS_VAR SNLS_PACK_VECTOR_MATH_FLAGS
+                                    DEFAULT   " "
+                                    CLANG     "-fveclib=libmvec -fno-math-errno")
+    string(STRIP "${SNLS_PACK_VECTOR_MATH_FLAGS}" SNLS_PACK_VECTOR_MATH_FLAGS)
+    if(ENABLE_CUDA OR ENABLE_HIP OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR SNLS_PACK_VECTOR_MATH_FLAGS STREQUAL "")
+        message(WARNING "ENABLE_PACK_VECTOR_MATH is supported for CPU builds with Clang on Linux (glibc libmvec) only; ignored")
+        set(SNLS_PACK_VECTOR_MATH_FLAGS "")
+    else()
+        set(SNLS_PACK_VECTOR_MATH "1")
+    endif()
+endif()
+
 
 if(CMAKE_BUILD_TYPE MATCHES DEBUG)
     set(SNLS_DEBUG "1" CACHE STRING "")
