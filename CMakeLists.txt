@@ -23,7 +23,9 @@ if (ENABLE_HIP AND ENABLE_TESTS)
     enable_language(C)
 endif()
 
-set(CMAKE_CXX_STANDARD 17)
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 17)
+endif()
 
 #--------------------------------------------------------------------------------
 # BLT
