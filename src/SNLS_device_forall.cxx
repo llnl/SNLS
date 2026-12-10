@@ -8,6 +8,8 @@
 #include "SNLS_device_forall.h"
 #include "SNLS_unused.h"
 #if defined(SNLS_RAJA_PORT_SUITE) || defined(SNLS_RAJA_ONLY)
+#include "camp/config.hpp"
+
 namespace snls {
    Device& Device::GetInstance() {
       static Device s_device;
@@ -95,7 +97,13 @@ namespace snls {
 #if defined(__snls_gpu_active__)
          case ExecutionStrategy::GPU:
          {
+            // CAMP 2026.07.0 removed the pointer overload of wait_for.
+#if (CAMP_VERSION_MAJOR > 2026) || \
+    ((CAMP_VERSION_MAJOR == 2026) && (CAMP_VERSION_MINOR >= 7))
+            std::get<rgpu_res>(res).wait_for(*event);
+#else
             std::get<rgpu_res>(res).wait_for(event);
+#endif
             break;
          }
 #endif
@@ -104,7 +112,12 @@ namespace snls {
 #endif
          case ExecutionStrategy::CPU:
          default:
+#if (CAMP_VERSION_MAJOR > 2026) || \
+    ((CAMP_VERSION_MAJOR == 2026) && (CAMP_VERSION_MINOR >= 7))
+            std::get<rhost_res>(res).wait_for(*event);
+#else
             std::get<rhost_res>(res).wait_for(event);
+#endif
       }
    }
 
